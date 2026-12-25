@@ -1,0 +1,20 @@
+# Gradle
+.gradle/
+build/
+app/build/
+local.properties
+*.hprof
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+captures/
+
+# Keystores (keep base64 fallback only)
+*.jks
+*.keystore
+signing/*.keystore
+signing/*.jks
+!signing/aetherfiles-fallback.keystore.base64

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="aether_navy_bg">#080D18</color>
+    <color name="aether_navy_surface">#0F172A</color>
+    <color name="aether_cyan_accent">#22D3EE</color>
+</resources>

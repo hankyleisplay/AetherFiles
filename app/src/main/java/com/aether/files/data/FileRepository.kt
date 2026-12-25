@@ -1,0 +1,976 @@
+package com.aether.files.data
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import com.aether.files.model.FileCategory
+import com.aether.files.model.FileItem
+import com.aether.files.model.OperationProgress
+import com.aether.files.model.OperationType
+import com.aether.files.model.StorageRoot
+import com.aether.files.model.StorageSource
+import com.aether.files.model.TrashEntry
+import com.aether.files.util.FileClassifier
+import com.aether.files.util.PathUtils
+import com.aether.files.util.ZipEngine
+import com.aether.files.util.ZipEntryInfo
+import com.aether.files.util.ZipInputEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+
+data class TextPreviewContent(
+    val text: String,
+    val isTruncated: Boolean,
+    val totalSizeBytes: Long,
+    val lineCount: Int
+)
+
+open class FileRepository(
+    private val context: Context,
+    val localWorkspaceRoot: File = context.getExternalFilesDir(null)
+        ?: File(context.filesDir, "workspace"),
+    val trashRepository: TrashRepository = TrashRepository(File(context.filesDir, "aether_trash"))
+) {
+    private val bufferSize = 64 * 1024
+
+    fun defaultLocalRoot(): StorageRoot = StorageRoot(
+        id = "local-workspace",
+        label = "Aether 空間",
+        uri = localWorkspaceRoot.absolutePath,
+        source = StorageSource.LOCAL_FILE,
+        subtitle = "應用程式專屬本機儲存空間"
+    )
+
+    open suspend fun listDirectory(
+        parentUri: String,
+        source: StorageSource,
+        parentDisplayPath: String
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        when (source) {
+            StorageSource.LOCAL_FILE -> listLocalDirectory(File(parentUri), parentDisplayPath)
+            StorageSource.SAF_DOCUMENT -> listSafDirectory(Uri.parse(parentUri), parentDisplayPath)
+            StorageSource.MEDIA_STORE -> emptyList()
+        }
+    }
+
+    private fun listLocalDirectory(dir: File, parentDisplayPath: String): List<FileItem> {
+        if (!dir.exists()) dir.mkdirs()
+        return dir.listFiles().orEmpty().map { file ->
+            val isDir = file.isDirectory
+            val mime = if (isDir) DocumentsContract.Document.MIME_TYPE_DIR else FileClassifier.mimeTypeFor(file.name)
+            FileItem(
+                id = "local:${file.absolutePath}",
+                name = file.name,
+                uri = file.absolutePath,
+                parentUri = dir.absolutePath,
+                displayPath = "$parentDisplayPath/${file.name}",
+                isDirectory = isDir,
+                sizeBytes = if (isDir) 0L else file.length().coerceAtLeast(0L),
+                lastModifiedMillis = file.lastModified().coerceAtLeast(0L),
+                mimeType = mime,
+                category = FileClassifier.classify(file.name, mime, isDir),
+                source = StorageSource.LOCAL_FILE,
+                childCount = if (isDir) file.listFiles()?.size ?: 0 else null
+            )
+        }
+    }
+
+    private fun listSafDirectory(treeOrDocUri: Uri, parentDisplayPath: String): List<FileItem> {
+        val resolver = context.contentResolver
+        val docId = when {
+            DocumentsContract.isDocumentUri(context, treeOrDocUri) ->
+                DocumentsContract.getDocumentId(treeOrDocUri)
+            else -> DocumentsContract.getTreeDocumentId(treeOrDocUri)
+        }
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeOrDocUri, docId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+
+        val result = mutableListOf<FileItem>()
+        runCatching {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                val modCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                while (cursor.moveToNext()) {
+                    val childId = cursor.getString(idCol) ?: continue
+                    val name = cursor.getString(nameCol) ?: continue
+                    val mime = cursor.getString(mimeCol) ?: FileClassifier.mimeTypeFor(name)
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol).coerceAtLeast(0L)
+                    val modified = if (cursor.isNull(modCol)) 0L else cursor.getLong(modCol).coerceAtLeast(0L)
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeOrDocUri, childId)
+
+                    result.add(
+                        FileItem(
+                            id = "saf:$childUri",
+                            name = name,
+                            uri = childUri.toString(),
+                            parentUri = treeOrDocUri.toString(),
+                            displayPath = "$parentDisplayPath/$name",
+                            isDirectory = isDir,
+                            sizeBytes = if (isDir) 0L else size,
+                            lastModifiedMillis = modified,
+                            mimeType = mime,
+                            category = FileClassifier.classify(name, mime, isDir),
+                            source = StorageSource.SAF_DOCUMENT
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    open suspend fun createFolder(
+        parentUri: String,
+        source: StorageSource,
+        folderName: String
+    ): Result<FileItem> = withContext(Dispatchers.IO) {
+        val trimmed = folderName.trim()
+        val error = PathUtils.validateFileName(trimmed)
+        if (error != null) return@withContext Result.failure(IllegalArgumentException(error))
+
+        runCatching {
+            when (source) {
+                StorageSource.LOCAL_FILE -> {
+                    val parent = File(parentUri)
+                    val existing = parent.list().orEmpty().toSet()
+                    if (existing.any { it.equals(trimmed, ignoreCase = true) }) {
+                        throw IllegalStateException("資料夾「$trimmed」已存在")
+                    }
+                    val target = File(parent, trimmed)
+                    if (!target.mkdirs()) {
+                        throw IllegalStateException("無法建立資料夾「$trimmed」")
+                    }
+                    FileItem(
+                        id = "local:${target.absolutePath}",
+                        name = target.name,
+                        uri = target.absolutePath,
+                        parentUri = parent.absolutePath,
+                        displayPath = target.name,
+                        isDirectory = true,
+                        sizeBytes = 0L,
+                        lastModifiedMillis = target.lastModified(),
+                        mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                        category = FileCategory.OTHER,
+                        source = StorageSource.LOCAL_FILE,
+                        childCount = 0
+                    )
+                }
+                StorageSource.SAF_DOCUMENT -> {
+                    val parentDoc = toDocumentFile(Uri.parse(parentUri))
+                        ?: throw IllegalStateException("無法存取目標資料夾")
+                    if (parentDoc.findFile(trimmed) != null) {
+                        throw IllegalStateException("資料夾「$trimmed」已存在")
+                    }
+                    val created = parentDoc.createDirectory(trimmed)
+                        ?: throw IllegalStateException("無法在授權資料夾中建立「$trimmed」")
+                    FileItem(
+                        id = "saf:${created.uri}",
+                        name = created.name ?: trimmed,
+                        uri = created.uri.toString(),
+                        parentUri = parentUri,
+                        displayPath = created.name ?: trimmed,
+                        isDirectory = true,
+                        sizeBytes = 0L,
+                        lastModifiedMillis = created.lastModified(),
+                        mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                        category = FileCategory.OTHER,
+                        source = StorageSource.SAF_DOCUMENT
+                    )
+                }
+                StorageSource.MEDIA_STORE -> throw UnsupportedOperationException("無法在分類檢視中新增資料夾")
+            }
+        }
+    }
+
+    open suspend fun renameItem(item: FileItem, newName: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val trimmed = newName.trim()
+            val validationError = PathUtils.validateFileName(trimmed)
+            if (validationError != null) {
+                return@withContext Result.failure(IllegalArgumentException(validationError))
+            }
+            if (trimmed == item.name) return@withContext Result.success(Unit)
+
+            runCatching {
+                when (item.source) {
+                    StorageSource.LOCAL_FILE -> {
+                        val src = File(item.uri)
+                        val dest = File(src.parentFile, trimmed)
+                        val siblingExists = src.parentFile?.list().orEmpty().any {
+                            it.equals(trimmed, ignoreCase = true) && !it.equals(item.name, ignoreCase = true)
+                        }
+                        if (siblingExists) {
+                            throw IllegalStateException("名稱「$trimmed」已存在")
+                        }
+                        if (!src.renameTo(dest)) {
+                            throw IllegalStateException("重新命名失敗")
+                        }
+                    }
+                    StorageSource.SAF_DOCUMENT -> {
+                        val doc = toDocumentFile(Uri.parse(item.uri))
+                            ?: throw IllegalStateException("無法讀取目標項目")
+                        val renamed = doc.renameTo(trimmed)
+                        if (!renamed) {
+                            throw IllegalStateException("系統拒絕重新命名此項目")
+                        }
+                    }
+                    StorageSource.MEDIA_STORE -> {
+                        throw UnsupportedOperationException("請先在「瀏覽」頁面授權資料夾後再重新命名")
+                    }
+                }
+            }
+        }
+
+    open suspend fun copyOrMoveItems(
+        items: List<FileItem>,
+        destParentUri: String,
+        destSource: StorageSource,
+        isMove: Boolean,
+        onProgress: (OperationProgress) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        if (destSource == StorageSource.MEDIA_STORE) {
+            return@withContext Result.failure(UnsupportedOperationException("不支援貼上至分類檢視"))
+        }
+
+        val opType = if (isMove) OperationType.MOVE else OperationType.COPY
+        val total = items.size
+        var completed = 0
+
+        runCatching {
+            val existingNames = listDirectory(destParentUri, destSource, "")
+                .map { it.name }
+                .toMutableSet()
+
+            for (item in items) {
+                currentCoroutineContext().ensureActive()
+                if (item.source == StorageSource.LOCAL_FILE &&
+                    destSource == StorageSource.LOCAL_FILE &&
+                    item.isDirectory &&
+                    PathUtils.isSameOrDescendantPath(item.uri, destParentUri)
+                ) {
+                    throw IllegalStateException("不能將資料夾「${item.name}」複製或移動到自己內部")
+                }
+
+                onProgress(
+                    OperationProgress(
+                        type = opType,
+                        currentItemName = item.name,
+                        completedItems = completed,
+                        totalItems = total
+                    )
+                )
+
+                val targetName = PathUtils.resolveConflictName(item.name, existingNames, item.isDirectory)
+                existingNames.add(targetName)
+
+                when {
+                    item.source == StorageSource.LOCAL_FILE && destSource == StorageSource.LOCAL_FILE -> {
+                        val src = File(item.uri)
+                        val dest = File(destParentUri, targetName)
+                        if (isMove && src.renameTo(dest)) {
+                            // Fast atomic move
+                        } else {
+                            try {
+                                copyLocalRecursively(src, dest)
+                                if (isMove) {
+                                    if (src.isDirectory) src.deleteRecursively() else src.delete()
+                                }
+                            } catch (t: Throwable) {
+                                if (dest.exists()) {
+                                    if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                                }
+                                throw t
+                            }
+                        }
+                    }
+                    destSource == StorageSource.LOCAL_FILE -> {
+                        val dest = File(destParentUri, targetName)
+                        try {
+                            copySafOrUriToLocal(item, dest)
+                            if (isMove) deleteSourceItem(item)
+                        } catch (t: Throwable) {
+                            if (dest.exists()) {
+                                if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                            }
+                            throw t
+                        }
+                    }
+                    destSource == StorageSource.SAF_DOCUMENT -> {
+                        val destDoc = toDocumentFile(Uri.parse(destParentUri))
+                            ?: throw IllegalStateException("無法存取目標授權資料夾")
+                        copyItemToSaf(item, destDoc, targetName)
+                        if (isMove) deleteSourceItem(item)
+                    }
+                }
+
+                completed++
+                onProgress(
+                    OperationProgress(
+                        type = opType,
+                        currentItemName = item.name,
+                        completedItems = completed,
+                        totalItems = total
+                    )
+                )
+            }
+            completed
+        }
+    }
+
+    open suspend fun moveToTrash(
+        items: List<FileItem>,
+        onProgress: (OperationProgress) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val total = items.size
+        var completed = 0
+        runCatching {
+            for (item in items) {
+                currentCoroutineContext().ensureActive()
+                onProgress(
+                    OperationProgress(
+                        type = OperationType.TRASH,
+                        currentItemName = item.name,
+                        completedItems = completed,
+                        totalItems = total
+                    )
+                )
+                when (item.source) {
+                    StorageSource.LOCAL_FILE -> {
+                        trashRepository.stageFileToTrash(
+                            sourceFile = File(item.uri),
+                            originalParentUri = item.parentUri,
+                            originalDisplayPath = item.displayPath,
+                            source = item.source,
+                            mimeType = item.mimeType
+                        )
+                    }
+                    StorageSource.SAF_DOCUMENT -> {
+                        val doc = toDocumentFile(Uri.parse(item.uri))
+                            ?: throw IllegalStateException("無法存取要刪除的項目：${item.name}")
+                        trashRepository.stageStreamToTrash(
+                            originalName = item.name,
+                            originalUri = item.uri,
+                            originalParentUri = item.parentUri,
+                            originalDisplayPath = item.displayPath,
+                            source = item.source,
+                            isDirectory = item.isDirectory,
+                            sizeBytes = item.sizeBytes,
+                            mimeType = item.mimeType,
+                            writePayload = { payloadTarget ->
+                                copyDocumentTreeToLocal(doc, payloadTarget)
+                            },
+                            deleteOriginal = { doc.delete() }
+                        )
+                    }
+                    StorageSource.MEDIA_STORE -> {
+                        throw UnsupportedOperationException("請至「瀏覽」頁面透過 SAF 授權資料夾後刪除，以啟用 30 天回收區保護")
+                    }
+                }
+                completed++
+                onProgress(
+                    OperationProgress(
+                        type = OperationType.TRASH,
+                        currentItemName = item.name,
+                        completedItems = completed,
+                        totalItems = total
+                    )
+                )
+            }
+            completed
+        }
+    }
+
+    open suspend fun restoreFromTrash(
+        entries: List<TrashEntry>,
+        onProgress: (OperationProgress) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val total = entries.size
+        var completed = 0
+        runCatching {
+            for (entry in entries) {
+                currentCoroutineContext().ensureActive()
+                onProgress(
+                    OperationProgress(
+                        type = OperationType.RESTORE,
+                        currentItemName = entry.originalName,
+                        completedItems = completed,
+                        totalItems = total
+                    )
+                )
+                val payload = trashRepository.payloadFileFor(entry.id)
+                if (!payload.exists()) {
+                    trashRepository.removeEntry(entry.id)
+                    continue
+                }
+
+                val restoredToOriginal = runCatching {
+                    when (runCatching { StorageSource.valueOf(entry.sourceName) }.getOrNull()) {
+                        StorageSource.LOCAL_FILE -> {
+                            val parent = File(entry.originalParentUri).apply { mkdirs() }
+                            val existing = parent.list().orEmpty().toSet()
+                            val targetName = PathUtils.resolveConflictName(entry.originalName, existing, entry.isDirectory)
+                            copyLocalRecursively(payload, File(parent, targetName))
+                            true
+                        }
+                        StorageSource.SAF_DOCUMENT -> {
+                            val parentDoc = toDocumentFile(Uri.parse(entry.originalParentUri))
+                            if (parentDoc != null && parentDoc.canWrite()) {
+                                val existing = parentDoc.listFiles().mapNotNull { it.name }.toSet()
+                                val targetName = PathUtils.resolveConflictName(entry.originalName, existing, entry.isDirectory)
+                                copyLocalTreeToSaf(payload, parentDoc, targetName)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        else -> false
+                    }
+                }.getOrDefault(false)
+
+                if (!restoredToOriginal) {
+                    val fallbackDir = File(localWorkspaceRoot, "已還原").apply { mkdirs() }
+                    val existing = fallbackDir.list().orEmpty().toSet()
+                    val targetName = PathUtils.resolveConflictName(entry.originalName, existing, entry.isDirectory)
+                    copyLocalRecursively(payload, File(fallbackDir, targetName))
+                }
+
+                trashRepository.removeEntry(entry.id)
+                completed++
+                onProgress(
+                    OperationProgress(
+                        type = OperationType.RESTORE,
+                        currentItemName = entry.originalName,
+                        completedItems = completed,
+                        totalItems = total
+                    )
+                )
+            }
+            completed
+        }
+    }
+
+    open suspend fun compressToZip(
+        items: List<FileItem>,
+        destParentUri: String,
+        destSource: StorageSource,
+        zipName: String,
+        onProgress: (OperationProgress) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val rawName = zipName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+        val validationError = PathUtils.validateFileName(rawName)
+        if (validationError != null) {
+            return@withContext Result.failure(IllegalArgumentException(validationError))
+        }
+        runCatching {
+            val zipEntries = mutableListOf<ZipInputEntry>()
+            for (item in items) {
+                currentCoroutineContext().ensureActive()
+                collectZipEntries(item, item.name, zipEntries)
+            }
+            if (zipEntries.isEmpty()) {
+                throw IllegalStateException("沒有可壓縮的檔案")
+            }
+
+            when (destSource) {
+                StorageSource.LOCAL_FILE -> {
+                    val parent = File(destParentUri).apply { mkdirs() }
+                    val existing = parent.list().orEmpty().toSet()
+                    val finalName = PathUtils.resolveConflictName(rawName, existing, isDirectory = false)
+                    val outFile = File(parent, finalName)
+                    try {
+                        FileOutputStream(outFile).use { fos ->
+                            ZipEngine.compressEntries(zipEntries, fos) { name, done, total ->
+                                onProgress(
+                                    OperationProgress(
+                                        type = OperationType.ZIP_COMPRESS,
+                                        currentItemName = name,
+                                        completedItems = done,
+                                        totalItems = total
+                                    )
+                                )
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        outFile.delete()
+                        throw t
+                    }
+                }
+                StorageSource.SAF_DOCUMENT -> {
+                    val parentDoc = toDocumentFile(Uri.parse(destParentUri))
+                        ?: throw IllegalStateException("無法寫入目標資料夾")
+                    val existing = parentDoc.listFiles().mapNotNull { it.name }.toSet()
+                    val finalName = PathUtils.resolveConflictName(rawName, existing, isDirectory = false)
+                    val outDoc = parentDoc.createFile("application/zip", finalName)
+                        ?: throw IllegalStateException("無法建立 ZIP 檔案")
+                    try {
+                        context.contentResolver.openOutputStream(outDoc.uri)?.use { out ->
+                            ZipEngine.compressEntries(zipEntries, out) { name, done, total ->
+                                onProgress(
+                                    OperationProgress(
+                                        type = OperationType.ZIP_COMPRESS,
+                                        currentItemName = name,
+                                        completedItems = done,
+                                        totalItems = total
+                                    )
+                                )
+                            }
+                        } ?: throw IllegalStateException("無法開啟寫入串流")
+                    } catch (t: Throwable) {
+                        outDoc.delete()
+                        throw t
+                    }
+                }
+                StorageSource.MEDIA_STORE -> throw UnsupportedOperationException("無法在此檢視建立壓縮檔")
+            }
+            Unit
+        }
+    }
+
+    open suspend fun inspectZip(item: FileItem): Result<List<ZipEntryInfo>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                openInputStream(item)?.use { input ->
+                    ZipEngine.listEntries(input)
+                } ?: throw IllegalStateException("無法讀取壓縮檔")
+            }
+        }
+
+    open suspend fun extractZip(
+        item: FileItem,
+        destParentUri: String,
+        destSource: StorageSource,
+        folderName: String,
+        onProgress: (OperationProgress) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cleanName = folderName.trim()
+        val error = PathUtils.validateFileName(cleanName)
+        if (error != null) return@withContext Result.failure(IllegalArgumentException(error))
+
+        runCatching {
+            val totalHint = inspectZip(item).getOrDefault(emptyList()).size
+            when (destSource) {
+                StorageSource.LOCAL_FILE -> {
+                    val parent = File(destParentUri).apply { mkdirs() }
+                    val existing = parent.list().orEmpty().toSet()
+                    val targetName = PathUtils.resolveConflictName(cleanName, existing, isDirectory = true)
+                    val destDir = File(parent, targetName).apply { mkdirs() }
+                    try {
+                        openInputStream(item)?.use { input ->
+                            ZipEngine.extractToDirectory(input, destDir) { entryName, done ->
+                                onProgress(
+                                    OperationProgress(
+                                        type = OperationType.ZIP_EXTRACT,
+                                        currentItemName = entryName,
+                                        completedItems = done,
+                                        totalItems = totalHint
+                                    )
+                                )
+                            }
+                        } ?: throw IllegalStateException("無法開啟壓縮檔串流")
+                    } catch (t: Throwable) {
+                        destDir.deleteRecursively()
+                        throw t
+                    }
+                }
+                StorageSource.SAF_DOCUMENT -> {
+                    val parentDoc = toDocumentFile(Uri.parse(destParentUri))
+                        ?: throw IllegalStateException("無法寫入目標資料夾")
+                    val existing = parentDoc.listFiles().mapNotNull { it.name }.toSet()
+                    val targetName = PathUtils.resolveConflictName(cleanName, existing, isDirectory = true)
+                    val rootOut = parentDoc.createDirectory(targetName)
+                        ?: throw IllegalStateException("無法建立解壓縮資料夾")
+                    val dirCache = mutableMapOf<String, DocumentFile>("" to rootOut)
+                    try {
+                        openInputStream(item)?.use { input ->
+                            ZipEngine.extractWithSink(
+                                inputStream = input,
+                                createDir = { rel -> getOrCreateSafDir(rootOut, rel, dirCache) },
+                                createFile = { rel, entryStream ->
+                                    val parentRel = rel.substringBeforeLast('/', "")
+                                    val fileName = rel.substringAfterLast('/')
+                                    val parentFolder = getOrCreateSafDir(rootOut, parentRel, dirCache)
+                                    val doc = parentFolder.createFile(FileClassifier.mimeTypeFor(fileName), fileName)
+                                        ?: throw IllegalStateException("無法建立檔案：$fileName")
+                                    context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                                        copyStreamCancellable(entryStream, out)
+                                    } ?: throw IllegalStateException("無法寫入檔案：$fileName")
+                                },
+                                onProgress = { entryName, done ->
+                                    onProgress(
+                                        OperationProgress(
+                                            type = OperationType.ZIP_EXTRACT,
+                                            currentItemName = entryName,
+                                            completedItems = done,
+                                            totalItems = totalHint
+                                        )
+                                    )
+                                }
+                            )
+                        } ?: throw IllegalStateException("無法開啟壓縮檔串流")
+                    } catch (t: Throwable) {
+                        rootOut.delete()
+                        throw t
+                    }
+                }
+                StorageSource.MEDIA_STORE -> {
+                    // Fallback to local workspace when initiated from category view
+                    val fallbackDir = File(localWorkspaceRoot, "已解壓縮").apply { mkdirs() }
+                    extractZip(item, fallbackDir.absolutePath, StorageSource.LOCAL_FILE, cleanName, onProgress)
+                        .getOrThrow()
+                }
+            }
+        }
+    }
+
+    open suspend fun readTextPreview(
+        item: FileItem,
+        maxBytes: Int = 512 * 1024
+    ): Result<TextPreviewContent> = withContext(Dispatchers.IO) {
+        runCatching {
+            val out = ByteArrayOutputStream()
+            var isTruncated = false
+            val buffer = ByteArray(8 * 1024)
+            openInputStream(item)?.use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val remaining = maxBytes - out.size()
+                    if (remaining <= 0) {
+                        if (input.read() != -1) isTruncated = true
+                        break
+                    }
+                    val toRead = minOf(buffer.size, remaining)
+                    val read = input.read(buffer, 0, toRead)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                }
+            } ?: throw IllegalStateException("無法讀取檔案內容")
+            val text = out.toString(Charsets.UTF_8.name())
+            val lines = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+            TextPreviewContent(
+                text = text,
+                isTruncated = isTruncated,
+                totalSizeBytes = item.sizeBytes,
+                lineCount = lines
+            )
+        }
+    }
+
+    open suspend fun scanAllCategories(
+        authorizedRoots: List<StorageRoot>
+    ): Map<FileCategory, List<FileItem>> = withContext(Dispatchers.IO) {
+        val merged = FileCategory.browsableCategories.associateWith { mutableListOf<FileItem>() }
+        val seenKeys = mutableSetOf<String>()
+
+        fun addIfUnique(item: FileItem) {
+            if (item.category !in merged) return
+            val dedupKey = "${item.name.lowercase()}|${item.sizeBytes}|${item.lastModifiedMillis / 1000L}"
+            if (seenKeys.add(dedupKey)) {
+                merged.getValue(item.category).add(item)
+            }
+        }
+
+        // 1. MediaStore scan (regular permissions)
+        MediaStoreScanner.scanAllCategories(context).values.flatten().forEach(::addIfUnique)
+
+        // 2. App-private local workspace scan
+        if (localWorkspaceRoot.exists()) {
+            scanLocalRecursive(localWorkspaceRoot, defaultLocalRoot().label, depth = 0, maxDepth = 5, ::addIfUnique)
+        }
+
+        // 3. Authorized SAF roots scan (bounded depth so huge trees stay responsive)
+        for (root in authorizedRoots) {
+            if (root.source != StorageSource.SAF_DOCUMENT) continue
+            scanSafRecursive(Uri.parse(root.uri), root.label, depth = 0, maxDepth = 3, ::addIfUnique)
+        }
+
+        merged
+    }
+
+    open fun openWithSystemApp(item: FileItem): Boolean {
+        return runCatching {
+            val contentUri = when (item.source) {
+                StorageSource.LOCAL_FILE -> FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(item.uri)
+                )
+                StorageSource.SAF_DOCUMENT, StorageSource.MEDIA_STORE -> Uri.parse(item.uri)
+            }
+            val mime = item.mimeType.ifBlank { FileClassifier.mimeTypeFor(item.name) }
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(viewIntent, "選擇開啟方式").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun openInputStream(item: FileItem): InputStream? = when (item.source) {
+        StorageSource.LOCAL_FILE -> FileInputStream(File(item.uri))
+        StorageSource.SAF_DOCUMENT, StorageSource.MEDIA_STORE ->
+            context.contentResolver.openInputStream(Uri.parse(item.uri))
+    }
+
+    private fun toDocumentFile(uri: Uri): DocumentFile? {
+        return if (DocumentsContract.isDocumentUri(context, uri)) {
+            DocumentFile.fromSingleUri(context, uri)
+                ?: DocumentFile.fromTreeUri(context, uri)
+        } else {
+            DocumentFile.fromTreeUri(context, uri)
+        }
+    }
+
+    private fun deleteSourceItem(item: FileItem): Boolean = when (item.source) {
+        StorageSource.LOCAL_FILE -> {
+            val f = File(item.uri)
+            if (f.isDirectory) f.deleteRecursively() else f.delete()
+        }
+        StorageSource.SAF_DOCUMENT -> toDocumentFile(Uri.parse(item.uri))?.delete() ?: false
+        StorageSource.MEDIA_STORE -> false
+    }
+
+    private suspend fun copyLocalRecursively(src: File, dest: File) {
+        currentCoroutineContext().ensureActive()
+        if (src.isDirectory) {
+            if (!dest.exists() && !dest.mkdirs()) {
+                throw IllegalStateException("無法建立資料夾：${dest.name}")
+            }
+            for (child in src.listFiles().orEmpty()) {
+                copyLocalRecursively(child, File(dest, child.name))
+            }
+        } else {
+            dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            FileInputStream(src).use { input ->
+                FileOutputStream(dest).use { output ->
+                    copyStreamCancellable(input, output)
+                }
+            }
+        }
+    }
+
+    private suspend fun copySafOrUriToLocal(item: FileItem, dest: File) {
+        if (item.source == StorageSource.SAF_DOCUMENT && item.isDirectory) {
+            val doc = toDocumentFile(Uri.parse(item.uri))
+                ?: throw IllegalStateException("無法存取資料夾：${item.name}")
+            copyDocumentTreeToLocal(doc, dest)
+        } else {
+            dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            openInputStream(item)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    copyStreamCancellable(input, output)
+                }
+            } ?: throw IllegalStateException("無法讀取檔案：${item.name}")
+        }
+    }
+
+    private suspend fun copyDocumentTreeToLocal(doc: DocumentFile, dest: File) {
+        currentCoroutineContext().ensureActive()
+        if (doc.isDirectory) {
+            if (!dest.exists() && !dest.mkdirs()) {
+                throw IllegalStateException("無法建立暫存資料夾：${dest.name}")
+            }
+            for (child in doc.listFiles()) {
+                val childName = child.name ?: continue
+                copyDocumentTreeToLocal(child, File(dest, childName))
+            }
+        } else {
+            dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    copyStreamCancellable(input, output)
+                }
+            } ?: throw IllegalStateException("無法讀取 SAF 檔案：${doc.name}")
+        }
+    }
+
+    private suspend fun copyItemToSaf(item: FileItem, destParent: DocumentFile, targetName: String) {
+        currentCoroutineContext().ensureActive()
+        if (item.isDirectory) {
+            val targetDir = destParent.createDirectory(targetName)
+                ?: throw IllegalStateException("無法建立資料夾：$targetName")
+            val children = listDirectory(item.uri, item.source, item.displayPath)
+            for (child in children) {
+                copyItemToSaf(child, targetDir, child.name)
+            }
+        } else {
+            val mime = item.mimeType.ifBlank { FileClassifier.mimeTypeFor(targetName) }
+            val targetFile = destParent.createFile(mime, targetName)
+                ?: throw IllegalStateException("無法建立檔案：$targetName")
+            try {
+                openInputStream(item)?.use { input ->
+                    context.contentResolver.openOutputStream(targetFile.uri)?.use { output ->
+                        copyStreamCancellable(input, output)
+                    } ?: throw IllegalStateException("無法寫入檔案：$targetName")
+                } ?: throw IllegalStateException("無法讀取來源檔案：${item.name}")
+            } catch (t: Throwable) {
+                targetFile.delete()
+                throw t
+            }
+        }
+    }
+
+    private suspend fun copyLocalTreeToSaf(src: File, destParent: DocumentFile, targetName: String) {
+        currentCoroutineContext().ensureActive()
+        if (src.isDirectory) {
+            val targetDir = destParent.createDirectory(targetName)
+                ?: throw IllegalStateException("無法建立資料夾：$targetName")
+            for (child in src.listFiles().orEmpty()) {
+                copyLocalTreeToSaf(child, targetDir, child.name)
+            }
+        } else {
+            val mime = FileClassifier.mimeTypeFor(targetName)
+            val targetFile = destParent.createFile(mime, targetName)
+                ?: throw IllegalStateException("無法建立檔案：$targetName")
+            FileInputStream(src).use { input ->
+                context.contentResolver.openOutputStream(targetFile.uri)?.use { output ->
+                    copyStreamCancellable(input, output)
+                } ?: throw IllegalStateException("無法寫入檔案：$targetName")
+            }
+        }
+    }
+
+    private suspend fun collectZipEntries(
+        item: FileItem,
+        relativePath: String,
+        target: MutableList<ZipInputEntry>
+    ) {
+        currentCoroutineContext().ensureActive()
+        if (item.isDirectory) {
+            val children = listDirectory(item.uri, item.source, item.displayPath)
+            if (children.isEmpty()) {
+                target.add(ZipInputEntry(relativePath = "$relativePath/", isDirectory = true))
+            } else {
+                for (child in children) {
+                    collectZipEntries(child, "$relativePath/${child.name}", target)
+                }
+            }
+        } else {
+            target.add(
+                ZipInputEntry(
+                    relativePath = relativePath,
+                    isDirectory = false,
+                    sizeBytes = item.sizeBytes,
+                    openStream = { openInputStream(item) }
+                )
+            )
+        }
+    }
+
+    private fun getOrCreateSafDir(
+        root: DocumentFile,
+        relativePath: String,
+        cache: MutableMap<String, DocumentFile>
+    ): DocumentFile {
+        val clean = relativePath.trim('/')
+        if (clean.isEmpty()) return root
+        cache[clean]?.let { return it }
+
+        var current = root
+        var running = ""
+        for (segment in clean.split('/').filter { it.isNotBlank() }) {
+            running = if (running.isEmpty()) segment else "$running/$segment"
+            val cached = cache[running]
+            if (cached != null) {
+                current = cached
+                continue
+            }
+            val found = current.findFile(segment)?.takeIf { it.isDirectory }
+                ?: current.createDirectory(segment)
+                ?: throw IllegalStateException("無法建立子資料夾：$segment")
+            cache[running] = found
+            current = found
+        }
+        return current
+    }
+
+    private suspend fun scanLocalRecursive(
+        dir: File,
+        displayPath: String,
+        depth: Int,
+        maxDepth: Int,
+        onFile: (FileItem) -> Unit
+    ) {
+        if (depth > maxDepth) return
+        currentCoroutineContext().ensureActive()
+        for (child in dir.listFiles().orEmpty()) {
+            val childDisplay = "$displayPath/${child.name}"
+            if (child.isDirectory) {
+                scanLocalRecursive(child, childDisplay, depth + 1, maxDepth, onFile)
+            } else {
+                val mime = FileClassifier.mimeTypeFor(child.name)
+                val category = FileClassifier.classify(child.name, mime, isDirectory = false)
+                onFile(
+                    FileItem(
+                        id = "local:${child.absolutePath}",
+                        name = child.name,
+                        uri = child.absolutePath,
+                        parentUri = dir.absolutePath,
+                        displayPath = childDisplay,
+                        isDirectory = false,
+                        sizeBytes = child.length().coerceAtLeast(0L),
+                        lastModifiedMillis = child.lastModified().coerceAtLeast(0L),
+                        mimeType = mime,
+                        category = category,
+                        source = StorageSource.LOCAL_FILE
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun scanSafRecursive(
+        uri: Uri,
+        displayPath: String,
+        depth: Int,
+        maxDepth: Int,
+        onFile: (FileItem) -> Unit
+    ) {
+        if (depth > maxDepth) return
+        currentCoroutineContext().ensureActive()
+        val children = listSafDirectory(uri, displayPath)
+        for (child in children) {
+            if (child.isDirectory) {
+                scanSafRecursive(Uri.parse(child.uri), child.displayPath, depth + 1, maxDepth, onFile)
+            } else {
+                onFile(child)
+            }
+        }
+    }
+
+    private suspend fun copyStreamCancellable(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(bufferSize)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val read = input.read(buffer)
+            if (read <= 0) break
+            output.write(buffer, 0, read)
+        }
+    }
+}

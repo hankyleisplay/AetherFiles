@@ -1,0 +1,198 @@
+name: Android CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-test:
+    name: Verify & Run Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify release notes file
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          NOTES_FILE="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            echo "Error: Release notes file '$NOTES_FILE' not found. Refusing to continue release." >&2
+            exit 1
+          fi
+          if [ -z "$(tr -d '[:space:]' < "$NOTES_FILE")" ]; then
+            echo "Error: Release notes file '$NOTES_FILE' is empty. Refusing to continue release." >&2
+            exit 1
+          fi
+          echo "Verified release notes: $NOTES_FILE ($(wc -c < "$NOTES_FILE") bytes)"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36 & Build-Tools 35.0.0
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests & build Debug APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+  release-build:
+    name: Build & Sign Release APK
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [verify-and-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36 & Build-Tools 35.0.0
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$RUNNER_TEMP/aetherfiles-release.keystore"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE"
+            echo "Using repository secret signing keystore."
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-aetherfiles}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          else
+            tr -d '[:space:]' < signing/aetherfiles-fallback.keystore.base64 | base64 -d > "$KEYSTORE"
+            echo "ANDROID_KEYSTORE_BASE64 not set; using open-source fallback signing keystore."
+            echo "ANDROID_KEYSTORE_PASSWORD=aetherfiles2026" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=aetherfiles" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=aetherfiles2026" >> "$GITHUB_ENV"
+          fi
+          chmod 600 "$KEYSTORE"
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify APK signature, alignment, and permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION_LABEL="${GITHUB_REF_NAME}"
+          else
+            VERSION_LABEL="v0.1.0-manual"
+          fi
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          mkdir -p release-out
+          APK_OUT="release-out/AetherFiles-${VERSION_LABEL}-release.apk"
+          cp "$APK_SRC" "$APK_OUT"
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$APK_OUT" | tail -n 5
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_OUT"
+
+          echo "Checking APK permissions..."
+          PERMS="$("$BUILD_TOOLS/aapt2" dump permissions "$APK_OUT")"
+          echo "$PERMS"
+          if echo "$PERMS" | grep -qE "android.permission.INTERNET|android.permission.MANAGE_EXTERNAL_STORAGE"; then
+            echo "Error: Forbidden permission leaked into Release APK!" >&2
+            exit 1
+          fi
+
+          (cd release-out && sha256sum "AetherFiles-${VERSION_LABEL}-release.apk" > SHA256SUMS.txt)
+          cat release-out/SHA256SUMS.txt
+
+      - name: Cleanup keystore from runner temp
+        if: always()
+        run: rm -f "$RUNNER_TEMP/aetherfiles-release.keystore"
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aetherfiles-release-apk
+          if-no-files-found: error
+          path: release-out/*
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherfiles-release-apk
+          path: release-artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$NOTES_FILE" ]; then
+            echo "Error: Release notes file '$NOTES_FILE' not found! Refusing to publish release without notes." >&2
+            exit 1
+          fi
+          if [ -z "$(tr -d '[:space:]' < "$NOTES_FILE")" ]; then
+            echo "Error: Release notes file '$NOTES_FILE' is empty! Refusing to publish blank release." >&2
+            exit 1
+          fi
+          mapfile -t ASSETS < <(find release-artifacts -type f \( -name '*.apk' -o -name 'SHA256SUMS.txt' \) | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "Error: No release assets found!" >&2
+            exit 1
+          fi
+          printf 'Uploading assets:\n'
+          printf ' - %s\n' "${ASSETS[@]}"
+          printf 'Using release notes: %s\n' "${NOTES_FILE}"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
+            gh release edit "${GITHUB_REF_NAME}" --notes-file "${NOTES_FILE}"
+          else
+            gh release create "${GITHUB_REF_NAME}" "${ASSETS[@]}" \
+              --title "AetherFiles ${GITHUB_REF_NAME}" \
+              --notes-file "${NOTES_FILE}"
+          fi
