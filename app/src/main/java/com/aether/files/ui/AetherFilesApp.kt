@@ -123,7 +123,8 @@ fun AetherFilesApp(
                         onRootClick = viewModel::selectRoot,
                         onAuthorizeFolder = onRequestAuthorizeFolder,
                         onRequestMediaPermission = onRequestMediaPermissions,
-                        onOpenTrash = { viewModel.selectTab(AppTab.TRASH) }
+                        onOpenTrash = { viewModel.selectTab(AppTab.TRASH) },
+                        onDismissStartupWarning = viewModel::dismissStartupWarning
                     )
                     AppTab.BROWSE -> BrowseTab(
                         state = state,

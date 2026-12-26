@@ -38,13 +38,40 @@ data class TextPreviewContent(
 
 open class FileRepository(
     private val context: Context,
-    val localWorkspaceRoot: File = context.getExternalFilesDir(null)
-        ?: File(context.filesDir, "workspace"),
-    val trashRepository: TrashRepository = TrashRepository(File(context.filesDir, "aether_trash"))
+    val localWorkspaceRoot: File = resolveDefaultWorkspaceRoot(context),
+    val trashRepository: TrashRepository = TrashRepository(resolveDefaultTrashDir(context))
 ) {
     private val bufferSize = 64 * 1024
 
-    fun defaultLocalRoot(): StorageRoot = StorageRoot(
+    companion object {
+        fun resolveDefaultWorkspaceRoot(context: Context): File {
+            val externalCandidate = runCatching { context.getExternalFilesDir(null) }.getOrNull()
+            if (externalCandidate != null) {
+                val usable = runCatching {
+                    (externalCandidate.exists() || externalCandidate.mkdirs()) && externalCandidate.canWrite()
+                }.getOrDefault(false)
+                if (usable) return externalCandidate
+            }
+
+            val internalDir = runCatching { File(context.filesDir, "workspace") }
+                .getOrElse { File(context.cacheDir, "workspace") }
+            runCatching {
+                if (!internalDir.exists()) internalDir.mkdirs()
+            }
+            return internalDir
+        }
+
+        fun resolveDefaultTrashDir(context: Context): File {
+            val trashDir = runCatching { File(context.filesDir, "aether_trash") }
+                .getOrElse { File(context.cacheDir, "aether_trash") }
+            runCatching {
+                if (!trashDir.exists()) trashDir.mkdirs()
+            }
+            return trashDir
+        }
+    }
+
+    open fun defaultLocalRoot(): StorageRoot = StorageRoot(
         id = "local-workspace",
         label = "Aether 空間",
         uri = localWorkspaceRoot.absolutePath,

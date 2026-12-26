@@ -64,7 +64,7 @@ jobs:
 
   release-build:
     name: Build & Sign Release APK
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [verify-and-test]
     runs-on: ubuntu-latest
     steps:
@@ -125,14 +125,16 @@ jobs:
       - name: Build signed Release APK
         run: ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Verify APK signature, alignment, and permissions
+      - name: Verify APK signature, alignment, permissions, and ViewModel constructor
         shell: bash
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION_LABEL="${GITHUB_REF_NAME}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VERSION_LABEL="v0.1.1-manual"
           else
-            VERSION_LABEL="v0.1.0-manual"
+            VERSION_LABEL="v0.1.1-ci"
           fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           mkdir -p release-out
@@ -151,6 +153,28 @@ jobs:
             exit 1
           fi
 
+          echo "Verifying AetherFilesViewModel retains public (Application) constructor..."
+          MAPPING="app/build/outputs/mapping/release/mapping.txt"
+          OBF_VM="$(grep -oE '^com\.aether\.files\.ui\.AetherFilesViewModel -> [^:]+' "$MAPPING" | awk '{print $3}')"
+          echo "Mapped class: $OBF_VM"
+          if [ -z "$OBF_VM" ]; then
+            echo "Error: Could not find AetherFilesViewModel in R8 mapping.txt!" >&2
+            exit 1
+          fi
+          OBF_DESC="L${OBF_VM//./\/};"
+          DEX_DUMP="$RUNNER_TEMP/dexdump.txt"
+          "$BUILD_TOOLS/dexdump" -d "$APK_OUT" > "$DEX_DUMP"
+          awk -v cls="Class descriptor  : '$OBF_DESC'" '
+            index($0, cls) > 0 {in_cls=1; init_seen=0}
+            in_cls && index($0, "name          : \x27<init>\x27") > 0 {init_seen=1}
+            in_cls && init_seen && index($0, "type          : \x27(Landroid/app/Application;)V\x27") > 0 {found=1; print; exit}
+            in_cls && init_seen && /name          : / && index($0, "<init>") == 0 {init_seen=0}
+            in_cls && /^Class #[0-9]+/ && index($0, cls) == 0 {in_cls=0}
+            END { if (!found) exit 1 }
+          ' "$DEX_DUMP"
+          rm -f "$DEX_DUMP"
+          echo "Confirmed <init>(Landroid/app/Application;)V exists in Release APK DEX."
+
           (cd release-out && sha256sum "AetherFiles-${VERSION_LABEL}-release.apk" > SHA256SUMS.txt)
           cat release-out/SHA256SUMS.txt
 
@@ -165,10 +189,155 @@ jobs:
           if-no-files-found: error
           path: release-out/*
 
+  emulator-smoke-test:
+    name: Emulator Cold-Start Smoke Test (Android 15)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [release-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download signed Release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: aetherfiles-release-apk
+          path: apk-under-test
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android Emulator & Android 15 (API 35) x86_64 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$ANDROID_SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Error: sdkmanager not found under $ANDROID_SDK" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo "ANDROID_HOME=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK" >> "$GITHUB_ENV"
+          echo "$ANDROID_SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_SDK/emulator" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+
+      - name: Check KVM access and create AVD
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la /dev/kvm
+          sudo chmod 666 /dev/kvm
+          echo "no" | avdmanager create avd --force \
+            --name "aether_api35" \
+            --package "system-images;android-35;google_apis;x86_64" \
+            --device "pixel_6"
+
+      - name: Boot emulator, install Release APK, and verify home screen launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke-artifacts
+          APK_FILE="$(find apk-under-test -type f -name '*.apk' | head -n 1)"
+          if [ -z "$APK_FILE" ]; then
+            echo "Error: No Release APK downloaded for emulator smoke test!" >&2
+            exit 1
+          fi
+          echo "Testing Release APK: $APK_FILE"
+
+          emulator -avd aether_api35 \
+            -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect \
+            -memory 3072 -cores 2 -no-snapshot-save \
+            > smoke-artifacts/emulator-boot.log 2>&1 &
+          EMU_PID=$!
+          trap 'kill $EMU_PID 2>/dev/null || true; adb emu kill 2>/dev/null || true' EXIT
+
+          adb wait-for-device
+          for i in $(seq 1 120); do
+            BOOT_DONE="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            if [ "$BOOT_DONE" = "1" ]; then
+              echo "Emulator booted after $((i * 2))s."
+              break
+            fi
+            sleep 2
+          done
+          if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]; then
+            echo "Error: Emulator did not finish booting in time." >&2
+            exit 1
+          fi
+
+          # Wait for package manager readiness
+          sleep 5
+          echo "=== Emulator Environment ==="
+          echo "ro.build.version.release=$(adb shell getprop ro.build.version.release | tr -d '\r')"
+          echo "ro.build.version.sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          echo "ro.product.cpu.abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+          echo "ro.product.model=$(adb shell getprop ro.product.model | tr -d '\r')"
+
+          adb install -r "$APK_FILE"
+          adb logcat -c
+          adb shell am start -W -S -n com.aether.files/.MainActivity
+          sleep 6
+
+          # Capture artifacts before assertions so failures still upload diagnostics
+          adb logcat -d -b main -b crash -b events > smoke-artifacts/emulator-logcat.txt || true
+          adb exec-out screencap -p > smoke-artifacts/emulator-home.png || true
+          adb shell uiautomator dump /sdcard/window_dump.xml || true
+          adb pull /sdcard/window_dump.xml smoke-artifacts/emulator-window-dump.xml || true
+
+          # 1. Process alive
+          APP_PID="$(adb shell pidof com.aether.files | tr -d '\r' || true)"
+          echo "App PID: ${APP_PID:-<none>}"
+          if [ -z "$APP_PID" ]; then
+            echo "Error: com.aether.files process is not running after cold start!" >&2
+            tail -n 120 smoke-artifacts/emulator-logcat.txt >&2
+            exit 1
+          fi
+
+          # 2. MainActivity resumed
+          RESUMED="$(adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true)"
+          echo "Resumed activity: $RESUMED"
+          if ! echo "$RESUMED" | grep -q "com.aether.files/.MainActivity"; then
+            echo "Error: MainActivity is not the resumed activity!" >&2
+            tail -n 120 smoke-artifacts/emulator-logcat.txt >&2
+            exit 1
+          fi
+
+          # 3. Zero crashes / NoSuchMethodException in logcat
+          if grep -E "FATAL EXCEPTION|NoSuchMethodException|am_crash.*com\.aether\.files" smoke-artifacts/emulator-logcat.txt; then
+            echo "Error: Detected crash in emulator logcat!" >&2
+            exit 1
+          fi
+
+          # 4. Verify home screen UI rendered
+          if [ ! -s smoke-artifacts/emulator-window-dump.xml ]; then
+            echo "Error: uiautomator dump failed or is empty!" >&2
+            exit 1
+          fi
+          if ! grep -q "AetherFiles" smoke-artifacts/emulator-window-dump.xml || ! grep -q "儲存空間總覽" smoke-artifacts/emulator-window-dump.xml; then
+            echo "Error: Home screen texts ('AetherFiles' / '儲存空間總覽') not found in UI dump!" >&2
+            cat smoke-artifacts/emulator-window-dump.xml >&2
+            exit 1
+          fi
+          echo "SUCCESS: Release APK launched cleanly into AetherFiles home screen with zero crashes!"
+
+      - name: Upload emulator smoke test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-smoke-artifacts
+          if-no-files-found: warn
+          path: smoke-artifacts/*
+
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [release-build]
+    needs: [release-build, emulator-smoke-test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

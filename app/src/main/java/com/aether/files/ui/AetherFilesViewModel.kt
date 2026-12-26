@@ -11,6 +11,7 @@ import com.aether.files.data.FileRepository
 import com.aether.files.data.MediaStoreScanner
 import com.aether.files.data.StorageStatsProvider
 import com.aether.files.data.TextPreviewContent
+import com.aether.files.data.UserPreferences
 import com.aether.files.data.UserPreferencesRepository
 import com.aether.files.model.ClipboardState
 import com.aether.files.model.FileCategory
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class AppTab(val labelZh: String) {
     OVERVIEW("總覽"),
@@ -96,7 +98,8 @@ data class AetherFilesUiState(
     val imagePreviewItem: FileItem? = null,
     val textPreviewState: TextPreviewUiState? = null,
     val settingsDialogOpen: Boolean = false,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val startupWarningMessage: String? = null
 ) {
     val currentSegment: PathSegment?
         get() = breadcrumbs.lastOrNull()
@@ -117,14 +120,34 @@ class AetherFilesViewModel(
     private val fileRepository: FileRepository = FileRepository(application),
     private val preferencesRepository: UserPreferencesRepository = UserPreferencesRepository(application),
     private val statsProvider: StorageStatsProvider = StorageStatsProvider(),
-    initialStateOverride: AetherFilesUiState? = null
+    initialStateOverride: AetherFilesUiState? = null,
+    private val hasMediaPermissionProvider: (Application) -> Boolean = {
+        MediaStoreScanner.hasMediaReadPermission(it)
+    },
+    private val workspaceSeeder: suspend (File) -> Result<Unit> = DemoWorkspaceSeeder::seedIfEmpty
 ) : AndroidViewModel(application) {
 
+    /**
+     * Genuine public JVM constructor `<init>(Landroid/app/Application;)V` required by
+     * `ViewModelProvider.AndroidViewModelFactory` (used by `by viewModels()` / `viewModel()`).
+     * Kotlin primary constructors with default parameters only emit a synthetic multi-arg constructor.
+     */
+    constructor(application: Application) : this(
+        application = application,
+        fileRepository = FileRepository(application),
+        preferencesRepository = UserPreferencesRepository(application),
+        statsProvider = StorageStatsProvider(),
+        initialStateOverride = null
+    )
+
     private val _uiState = MutableStateFlow(
-        initialStateOverride ?: AetherFilesUiState(
-            localRoot = fileRepository.defaultLocalRoot(),
-            activeRoot = fileRepository.defaultLocalRoot()
-        )
+        initialStateOverride ?: run {
+            val initialLocalRoot = runCatching { fileRepository.defaultLocalRoot() }.getOrNull()
+            AetherFilesUiState(
+                localRoot = initialLocalRoot,
+                activeRoot = initialLocalRoot
+            )
+        }
     )
     val uiState: StateFlow<AetherFilesUiState> = _uiState.asStateFlow()
 
@@ -138,47 +161,96 @@ class AetherFilesViewModel(
 
     private fun bootstrap() {
         viewModelScope.launch {
+            val startupWarnings = mutableListOf<String>()
+
+            // 1. Preferences
             val prefs = runCatching { preferencesRepository.preferencesFlow.first() }
-                .getOrNull()
-            val localRoot = fileRepository.defaultLocalRoot()
+                .onFailure { startupWarnings.add("無法讀取偏好設定，已套用預設值") }
+                .getOrElse { UserPreferences() }
 
-            if (prefs?.hasSeededWelcome != true) {
-                DemoWorkspaceSeeder.seedIfEmpty(fileRepository.localWorkspaceRoot)
-                runCatching { preferencesRepository.markWelcomeSeeded() }
+            // 2. Default local root (with internal fallback)
+            val localRoot = runCatching { fileRepository.defaultLocalRoot() }
+                .onFailure { startupWarnings.add("無法存取外部儲存空間，已降級至本機空間") }
+                .getOrElse {
+                    val fallbackPath = runCatching {
+                        File(getApplication<Application>().filesDir, "workspace").absolutePath
+                    }.getOrElse {
+                        runCatching { File(getApplication<Application>().cacheDir, "workspace").absolutePath }
+                            .getOrDefault("")
+                    }
+                    StorageRoot(
+                        id = "local-workspace",
+                        label = "Aether 空間",
+                        uri = fallbackPath,
+                        source = StorageSource.LOCAL_FILE,
+                        subtitle = "應用程式專屬本機儲存空間"
+                    )
+                }
+
+            // 3. First-launch welcome workspace seeding
+            if (!prefs.hasSeededWelcome) {
+                val seedResult = runCatching {
+                    val targetDir = runCatching { fileRepository.localWorkspaceRoot }
+                        .getOrElse { File(localRoot.uri) }
+                    workspaceSeeder(targetDir).getOrThrow()
+                }
+                if (seedResult.isSuccess) {
+                    runCatching { preferencesRepository.markWelcomeSeeded() }
+                } else {
+                    startupWarnings.add("無法初始化範例工作區，已略過")
+                }
             }
 
+            // 4. Trash auto-purge (30-day retention)
             val purged = withContext(Dispatchers.IO) {
-                fileRepository.trashRepository.purgeExpired()
+                runCatching { fileRepository.trashRepository.purgeExpired() }
+                    .onFailure { startupWarnings.add("無法自動清理逾期回收區項目") }
+                    .getOrDefault(0)
             }
 
+            // 5. Trash list load
             val initialTrash = withContext(Dispatchers.IO) {
-                fileRepository.trashRepository.listEntries()
+                runCatching { fileRepository.trashRepository.listEntries() }
+                    .onFailure { startupWarnings.add("無法讀取回收區清單") }
+                    .getOrDefault(emptyList())
             }
 
-            val hasMediaPerm = MediaStoreScanner.hasMediaReadPermission(getApplication())
+            // 6. Media permission check
+            val hasMediaPerm = runCatching { hasMediaPermissionProvider(getApplication()) }
+                .onFailure { startupWarnings.add("無法檢查媒體權限，請於需要時手動授權") }
+                .getOrDefault(false)
+
+            val combinedWarning = startupWarnings.takeIf { it.isNotEmpty() }?.joinToString("；")
+            val initialSnackbar = when {
+                combinedWarning != null -> combinedWarning
+                purged > 0 -> "已自動清除 $purged 個超過 30 天的回收區項目"
+                else -> null
+            }
 
             _uiState.update { state ->
-                val sort = prefs?.sortConfig ?: SortConfig()
-                val safRoots = prefs?.safRoots.orEmpty()
                 state.copy(
-                    themeMode = prefs?.themeMode ?: ThemeMode.SYSTEM,
-                    sortConfig = sort,
-                    viewMode = prefs?.viewMode ?: ViewMode.LIST,
+                    themeMode = prefs.themeMode,
+                    sortConfig = prefs.sortConfig,
+                    viewMode = prefs.viewMode,
                     localRoot = localRoot,
-                    authorizedRoots = safRoots,
+                    authorizedRoots = prefs.safRoots,
                     activeRoot = localRoot,
                     breadcrumbs = listOf(
                         PathSegment(localRoot.label, localRoot.uri, localRoot.source)
                     ),
                     hasMediaPermission = hasMediaPerm,
                     trashEntries = initialTrash,
-                    snackbarMessage = if (purged > 0) "已自動清除 $purged 個超過 30 天的回收區項目" else null
+                    startupWarningMessage = combinedWarning,
+                    snackbarMessage = initialSnackbar
                 )
             }
 
-            loadDirectory(localRoot.uri, localRoot.source, localRoot.label, resetTo = listOf(
-                PathSegment(localRoot.label, localRoot.uri, localRoot.source)
-            ))
+            loadDirectory(
+                uri = localRoot.uri,
+                source = localRoot.source,
+                displayPath = localRoot.label,
+                resetTo = listOf(PathSegment(localRoot.label, localRoot.uri, localRoot.source))
+            )
             refreshCategoriesAndStorage()
         }
     }
@@ -288,7 +360,9 @@ class AetherFilesViewModel(
     }
 
     fun onMediaPermissionResult() {
-        val granted = MediaStoreScanner.hasMediaReadPermission(getApplication())
+        val granted = runCatching { hasMediaPermissionProvider(getApplication()) }
+            .onFailure { appendStartupWarning("無法檢查媒體權限，請於需要時手動授權") }
+            .getOrDefault(false)
         _uiState.update {
             it.copy(
                 hasMediaPermission = granted,
@@ -827,6 +901,25 @@ class AetherFilesViewModel(
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
+    fun dismissStartupWarning() {
+        _uiState.update { it.copy(startupWarningMessage = null) }
+    }
+
+    private fun appendStartupWarning(message: String) {
+        _uiState.update { state ->
+            val current = state.startupWarningMessage
+            val updated = when {
+                current.isNullOrBlank() -> message
+                current.contains(message) -> current
+                else -> "$current；$message"
+            }
+            state.copy(
+                startupWarningMessage = updated,
+                snackbarMessage = state.snackbarMessage ?: message
+            )
+        }
+    }
+
     private fun showMessage(message: String) {
         _uiState.update { it.copy(snackbarMessage = message) }
     }
@@ -882,7 +975,13 @@ class AetherFilesViewModel(
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingBrowse = true, breadcrumbs = resetTo) }
-            val items = fileRepository.listDirectory(uri, source, displayPath)
+            val result = runCatching { fileRepository.listDirectory(uri, source, displayPath) }
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            val items = result.getOrElse {
+                appendStartupWarning("無法載入資料夾「$displayPath」，已顯示空白清單")
+                emptyList()
+            }
             _uiState.update { state ->
                 state.copy(
                     isLoadingBrowse = false,
@@ -905,9 +1004,23 @@ class AetherFilesViewModel(
 
     private fun refreshTrash() {
         viewModelScope.launch {
-            val entries = withContext(Dispatchers.IO) {
-                fileRepository.trashRepository.purgeExpired()
-                fileRepository.trashRepository.listEntries()
+            val purgeResult = withContext(Dispatchers.IO) {
+                runCatching { fileRepository.trashRepository.purgeExpired() }
+            }
+            val purgeErr = purgeResult.exceptionOrNull()
+            if (purgeErr is CancellationException) throw purgeErr
+            if (purgeResult.isFailure) {
+                appendStartupWarning("無法自動清理逾期回收區項目")
+            }
+
+            val listResult = withContext(Dispatchers.IO) {
+                runCatching { fileRepository.trashRepository.listEntries() }
+            }
+            val listErr = listResult.exceptionOrNull()
+            if (listErr is CancellationException) throw listErr
+            val entries = listResult.getOrElse {
+                appendStartupWarning("無法讀取回收區清單")
+                emptyList()
             }
             _uiState.update { it.copy(trashEntries = entries) }
         }
@@ -917,10 +1030,24 @@ class AetherFilesViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isScanningCategories = true) }
             val roots = _uiState.value.authorizedRoots
-            val scanned = fileRepository.scanAllCategories(roots)
-            val summary = withContext(Dispatchers.IO) {
-                statsProvider.buildSummary(scanned)
+            val scanResult = runCatching { fileRepository.scanAllCategories(roots) }
+            val scanErr = scanResult.exceptionOrNull()
+            if (scanErr is CancellationException) throw scanErr
+            val scanned = scanResult.getOrElse {
+                appendStartupWarning("無法掃描檔案分類，已略過")
+                emptyMap()
             }
+
+            val summaryResult = withContext(Dispatchers.IO) {
+                runCatching { statsProvider.buildSummary(scanned) }
+            }
+            val summaryErr = summaryResult.exceptionOrNull()
+            if (summaryErr is CancellationException) throw summaryErr
+            val summary = summaryResult.getOrElse {
+                appendStartupWarning("無法讀取儲存空間統計")
+                StorageSummary.EMPTY
+            }
+
             _uiState.update {
                 it.copy(
                     isScanningCategories = false,

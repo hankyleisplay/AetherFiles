@@ -12,7 +12,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
 
-class TrashRepository(
+open class TrashRepository(
     private val trashRootDir: File,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
@@ -23,7 +23,7 @@ class TrashRepository(
     }
 
     @Synchronized
-    fun listEntries(): List<TrashEntry> {
+    open fun listEntries(): List<TrashEntry> {
         ensureRootDir()
         if (!indexFile.exists()) return emptyList()
         return runCatching {
@@ -33,7 +33,7 @@ class TrashRepository(
     }
 
     @Synchronized
-    fun purgeExpired(nowMillis: Long = clock()): Int {
+    open fun purgeExpired(nowMillis: Long = clock()): Int {
         val current = listEntries()
         val (expired, retained) = current.partition { it.isExpired(nowMillis) }
         if (expired.isEmpty()) return 0

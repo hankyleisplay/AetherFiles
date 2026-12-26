@@ -14,17 +14,20 @@ import java.io.File
 import java.io.FileOutputStream
 
 object DemoWorkspaceSeeder {
-    suspend fun seedIfEmpty(workspaceRoot: File) = withContext(Dispatchers.IO) {
-        if (!workspaceRoot.exists()) {
-            workspaceRoot.mkdirs()
-        }
-        if (workspaceRoot.listFiles().orEmpty().isNotEmpty()) return@withContext
-
+    suspend fun seedIfEmpty(workspaceRoot: File): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!workspaceRoot.exists()) {
+                workspaceRoot.mkdirs()
+            }
+            if (!workspaceRoot.exists() || !workspaceRoot.canWrite()) {
+                throw IllegalStateException("工作區資料夾不可寫入：${workspaceRoot.absolutePath}")
+            }
+            if (workspaceRoot.listFiles().orEmpty().isNotEmpty()) return@runCatching
+
             val welcome = File(workspaceRoot, "歡迎使用 AetherFiles.txt")
             welcome.writeText(
                 """
-                歡迎使用 AetherFiles v0.1.0！
+                歡迎使用 AetherFiles v0.1.1！
 
                 這是 Aether 系列的本機優先 Android 檔案管理器。
                 • 零網路權限：不連線、不上傳、無廣告、無追蹤
@@ -38,9 +41,9 @@ object DemoWorkspaceSeeder {
             )
 
             val notesDir = File(workspaceRoot, "Aether 筆記").apply { mkdirs() }
-            File(notesDir, "v0.1.0 功能清單.md").writeText(
+            File(notesDir, "v0.1.1 功能清單.md").writeText(
                 """
-                # AetherFiles v0.1.0 核心功能
+                # AetherFiles v0.1.1 核心功能
 
                 1. 檔案瀏覽：資料夾 / 檔案圖示、大小、修改日期與麵包屑導航
                 2. 基本操作：開啟、重新命名、複製、移動、刪除（進回收區 30 天）、新增資料夾、多選批次
@@ -61,6 +64,7 @@ object DemoWorkspaceSeeder {
             FileOutputStream(zipFile).use { fos ->
                 ZipEngine.compressFiles(listOf(notesDir), fos)
             }
+            Unit
         }
     }
 

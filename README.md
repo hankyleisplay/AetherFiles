@@ -2,14 +2,14 @@
 
 # AetherFiles
 
-> **Aether 系列的 Android 檔案管理器 · v0.1.0**
+> **Aether 系列的 Android 檔案管理器 · v0.1.1**
 > **本機優先 · 隱私優先 · 零網路權限 · 開源 · 繁體中文介面**
 
 [![Release](https://img.shields.io/github/v/release/hankyleisplay/AetherFiles?color=22d3ee&label=Release)](https://github.com/hankyleisplay/AetherFiles/releases/latest)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-0284c7)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-10%2B%20(API%2029%2B)-34d399)](https://github.com/hankyleisplay/AetherFiles/releases/latest)
 
-[下載 APK](#-下載與安裝) · [功能亮點](#-v010-核心功能) · [介面預覽](#-介面預覽) · [權限與隱私](#-權限與隱私設計) · [本機開發](#-本機開發與測試)
+[下載 APK](#-下載與安裝) · [功能亮點](#-v01-核心功能) · [介面預覽](#-介面預覽) · [權限與隱私](#-權限與隱私設計) · [本機開發](#-本機開發與測試)
 
 </div>
 
@@ -46,7 +46,7 @@
 
 ---
 
-## ✨ v0.1.0 核心功能
+## ✨ v0.1 核心功能
 
 1. **檔案瀏覽與麵包屑導航**：瀏覽本機工作區與系統 SAF 授權資料夾，支援清單／格狀檢視切換、資料夾／檔案圖示、大小與修改日期顯示，以及可點擊跳轉的麵包屑路徑列。
 2. **完整檔案操作與 30 天回收區**：支援開啟、新增資料夾、重新命名、複製、移動、貼上與長按多選批次操作。所有刪除操作皆會先彈出確認視窗，並優先移至「回收區」保留 30 天，可隨時還原；大量檔案操作皆顯示進度並可隨時取消。
@@ -70,7 +70,7 @@ AetherFiles 延續 Aether 系列的一貫原則：**本機優先、無廣告、�
 
 前往 **[GitHub Releases 最新版本頁面](https://github.com/hankyleisplay/AetherFiles/releases/latest)** 下載：
 
-- `AetherFiles-v0.1.0-release.apk`（支援 Android 10 / API 29 以上）
+- `AetherFiles-v0.1.1-release.apk`（支援 Android 10 / API 29 以上）
 - `SHA256SUMS.txt`（完整性校驗碼）
 
 安裝前可於終端機驗證校驗碼：
