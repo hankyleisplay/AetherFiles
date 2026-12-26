@@ -232,10 +232,18 @@ jobs:
           set -euo pipefail
           ls -la /dev/kvm
           sudo chmod 666 /dev/kvm
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo "no" | avdmanager create avd --force \
             --name "aether_api35" \
             --package "system-images;android-35;google_apis;x86_64" \
             --device "pixel_6"
+          echo "Available AVDs:"
+          emulator -list-avds
+          emulator -list-avds | grep -qx "aether_api35"
 
       - name: Boot emulator, install Release APK, and verify home screen launch
         shell: bash
@@ -257,22 +265,30 @@ jobs:
           EMU_PID=$!
           trap 'kill $EMU_PID 2>/dev/null || true; adb emu kill 2>/dev/null || true' EXIT
 
-          adb wait-for-device
-          for i in $(seq 1 120); do
-            BOOT_DONE="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+          BOOT_DONE=""
+          for i in $(seq 1 150); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              echo "Error: Emulator process exited prematurely!" >&2
+              cat smoke-artifacts/emulator-boot.log >&2
+              exit 1
+            fi
+            BOOT_DONE="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             if [ "$BOOT_DONE" = "1" ]; then
               echo "Emulator booted after $((i * 2))s."
               break
             fi
             sleep 2
           done
-          if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]; then
+          if [ "$BOOT_DONE" != "1" ]; then
             echo "Error: Emulator did not finish booting in time." >&2
+            tail -n 120 smoke-artifacts/emulator-boot.log >&2
             exit 1
           fi
 
-          # Wait for package manager readiness
+          # Wait for package manager readiness and dismiss keyguard
           sleep 5
+          adb shell input keyevent 82 || true
+          adb shell wm dismiss-keyguard || true
           echo "=== Emulator Environment ==="
           echo "ro.build.version.release=$(adb shell getprop ro.build.version.release | tr -d '\r')"
           echo "ro.build.version.sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
