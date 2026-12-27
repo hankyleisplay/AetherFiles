@@ -26,14 +26,14 @@ class PathUtilsTest {
     @Test
     fun buildBreadcrumbsFromPath_buildsNestedSegments() {
         val crumbs = PathUtils.buildBreadcrumbsFromPath(
-            rootLabel = "Aether 空間",
-            rootPath = "/data/workspace",
-            currentPath = "/data/workspace/Notes/2026",
+            rootLabel = "內部儲存空間",
+            rootPath = "/storage/emulated/0",
+            currentPath = "/storage/emulated/0/Download/2026",
             source = StorageSource.LOCAL_FILE
         )
-        assertEquals(listOf("Aether 空間", "Notes", "2026"), crumbs.map { it.label })
+        assertEquals(listOf("內部儲存空間", "Download", "2026"), crumbs.map { it.label })
         assertEquals(
-            listOf("/data/workspace", "/data/workspace/Notes", "/data/workspace/Notes/2026"),
+            listOf("/storage/emulated/0", "/storage/emulated/0/Download", "/storage/emulated/0/Download/2026"),
             crumbs.map { it.uri }
         )
     }
@@ -93,5 +93,45 @@ class PathUtilsTest {
             }
             assertTrue("Expected SecurityException for $attack", threw)
         }
+    }
+
+    @Test
+    fun detectDirectoryRestriction_handlesAndroidDataObbOwnPackageApiLevelAndRootPaths() {
+        val ownPkg = "com.aether.files"
+
+        val dataRoot = PathUtils.detectDirectoryRestriction("/storage/emulated/0/Android/data", ownPkg, isAndroid11OrHigher = true)
+        assertNotNull(dataRoot)
+        assertEquals(com.aether.files.model.DirectoryRestrictionType.ANDROID_DATA_OR_OBB, dataRoot?.type)
+        assertTrue(dataRoot?.canTrySaf == true)
+
+        val otherData = PathUtils.detectDirectoryRestriction("/storage/emulated/0/Android/data/com.other.app", ownPkg, isAndroid11OrHigher = true)
+        assertNotNull(otherData)
+        assertEquals(com.aether.files.model.DirectoryRestrictionType.ANDROID_DATA_OR_OBB, otherData?.type)
+        assertTrue(otherData?.canTrySaf == true)
+
+        val otherObb = PathUtils.detectDirectoryRestriction("/storage/emulated/0/Android/obb/com.other.app", ownPkg, isAndroid11OrHigher = true)
+        assertNotNull(otherObb)
+        assertEquals(com.aether.files.model.DirectoryRestrictionType.ANDROID_DATA_OR_OBB, otherObb?.type)
+        assertTrue(otherObb?.canTrySaf == true)
+
+        assertNull(
+            PathUtils.detectDirectoryRestriction("/storage/emulated/0/Android/data/$ownPkg", ownPkg, isAndroid11OrHigher = true)
+        )
+        assertNull(
+            PathUtils.detectDirectoryRestriction("/storage/emulated/0/Android/data/com.other.app", ownPkg, isAndroid11OrHigher = false)
+        )
+        assertNull(
+            PathUtils.detectDirectoryRestriction("/storage/emulated/0/Download", ownPkg, isAndroid11OrHigher = true)
+        )
+
+        val privateData = PathUtils.detectDirectoryRestriction("/data/data/$ownPkg", ownPkg, isAndroid11OrHigher = true)
+        assertNotNull(privateData)
+        assertEquals(com.aether.files.model.DirectoryRestrictionType.APP_PRIVATE_ROOT_REQUIRED, privateData?.type)
+        assertFalse(privateData?.canTrySaf == true)
+
+        val privateUser = PathUtils.detectDirectoryRestriction("/data/user/0/com.other.app", ownPkg, isAndroid11OrHigher = false)
+        assertNotNull(privateUser)
+        assertEquals(com.aether.files.model.DirectoryRestrictionType.APP_PRIVATE_ROOT_REQUIRED, privateUser?.type)
+        assertFalse(privateUser?.canTrySaf == true)
     }
 }

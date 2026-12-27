@@ -31,6 +31,11 @@ object FileSorter {
         return items.filter { it.name.contains(trimmed, ignoreCase = true) }
     }
 
+    fun filterHidden(items: List<FileItem>, showHidden: Boolean): List<FileItem> {
+        if (showHidden) return items
+        return items.filterNot { it.name.startsWith(".") }
+    }
+
     /**
      * Case-insensitive natural alphanumeric comparison so "img2.png" sorts before "img10.png".
      * Handles arbitrarily long digit sequences without integer overflow.

@@ -100,4 +100,22 @@ class FileSorterTest {
     fun naturalCompare_handlesLargeNumbersWithoutOverflow() {
         assertTrue(FileSorter.naturalCompare("f999999999999999999999.txt", "f1000000000000000000000.txt") < 0)
     }
+
+    @Test
+    fun filterHidden_hidesDotfilesByDefaultAndShowsWhenEnabled() {
+        val items = listOf(
+            item(".nomedia"),
+            item(".hidden_dir", isDir = true),
+            item("Documents", isDir = true),
+            item("report.pdf")
+        )
+        assertEquals(
+            listOf("Documents", "report.pdf"),
+            FileSorter.filterHidden(items, showHidden = false).map { it.name }
+        )
+        assertEquals(
+            listOf(".nomedia", ".hidden_dir", "Documents", "report.pdf"),
+            FileSorter.filterHidden(items, showHidden = true).map { it.name }
+        )
+    }
 }

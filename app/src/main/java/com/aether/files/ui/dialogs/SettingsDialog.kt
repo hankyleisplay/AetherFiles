@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -19,11 +21,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aether.files.BuildConfig
@@ -34,8 +38,12 @@ import com.aether.files.ui.theme.ThemeMode
 @Composable
 fun SettingsDialog(
     themeMode: ThemeMode,
+    hasAllFilesAccess: Boolean,
+    showHiddenFiles: Boolean,
     authorizedRoots: List<StorageRoot>,
     onSelectTheme: (ThemeMode) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    onToggleShowHiddenFiles: (Boolean) -> Unit,
     onAuthorizeFolder: () -> Unit,
     onRevokeRoot: (StorageRoot) -> Unit,
     onDismiss: () -> Unit
@@ -47,9 +55,76 @@ fun SettingsDialog(
         title = { Text("設定與隱私") },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // All Files Access status row
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "所有檔案存取",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (hasAllFilesAccess) {
+                                extended.audio.copy(alpha = 0.16f)
+                            } else {
+                                extended.warningSoftBg
+                            }
+                        ) {
+                            Text(
+                                text = if (hasAllFilesAccess) "已開啟" else "未開啟",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasAllFilesAccess) extended.audio else extended.warningColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "開啟後可直接瀏覽整個內部儲存空間與 SD 卡。Android 11+ 仍限制其他 App 的 Android/data 與 Android/obb；/data/data 私有目錄需 Root（本版不支援）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = onRequestAllFilesAccess) {
+                        Text(if (hasAllFilesAccess) "前往系統設定管理" else "前往設定開啟")
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Hidden files toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "顯示隱藏檔案",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "顯示以「.」開頭的隱藏檔案與資料夾",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = showHiddenFiles,
+                        onCheckedChange = onToggleShowHiddenFiles
+                    )
+                }
+
+                HorizontalDivider()
+
                 // Theme switcher
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -94,7 +169,7 @@ fun SettingsDialog(
                     }
                     if (authorizedRoots.isEmpty()) {
                         Text(
-                            text = "尚未授權任何外部資料夾。",
+                            text = "尚未授權任何額外的 SAF 資料夾。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -161,7 +236,7 @@ fun SettingsDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "本機優先、無網路權限、無廣告、無追蹤、絕不上傳您的檔案。",
+                                text = "本機優先、無網路權限、無廣告、無追蹤、絕不上傳您的檔案。本專案透過 GitHub 發布（非 Google Play）。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

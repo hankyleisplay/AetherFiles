@@ -1,5 +1,6 @@
 package com.aether.files.ui
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.aether.files.data.StorageVolumeManager
 import com.aether.files.model.StorageSource
 import com.aether.files.ui.components.MultiSelectActionBar
 import com.aether.files.ui.components.TrashBatchActionBar
@@ -46,7 +48,8 @@ import com.aether.files.ui.theme.AetherFilesTheme
 @Composable
 fun AetherFilesApp(
     viewModel: AetherFilesViewModel,
-    onRequestAuthorizeFolder: () -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
+    onRequestAuthorizeFolder: (Uri?) -> Unit,
     onRequestMediaPermissions: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -121,7 +124,8 @@ fun AetherFilesApp(
                         onOpenSettings = viewModel::openSettingsDialog,
                         onCategoryClick = viewModel::openCategoryFromOverview,
                         onRootClick = viewModel::selectRoot,
-                        onAuthorizeFolder = onRequestAuthorizeFolder,
+                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                        onAuthorizeFolder = { onRequestAuthorizeFolder(null) },
                         onRequestMediaPermission = onRequestMediaPermissions,
                         onOpenTrash = { viewModel.selectTab(AppTab.TRASH) },
                         onDismissStartupWarning = viewModel::dismissStartupWarning
@@ -129,12 +133,17 @@ fun AetherFilesApp(
                     AppTab.BROWSE -> BrowseTab(
                         state = state,
                         onSelectRoot = viewModel::selectRoot,
-                        onAuthorizeFolder = onRequestAuthorizeFolder,
+                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                        onAuthorizeFolder = { targetPath ->
+                            val initialUri = targetPath?.let(StorageVolumeManager::buildSafInitialUriForPath)
+                            onRequestAuthorizeFolder(initialUri)
+                        },
                         onBreadcrumbClick = viewModel::navigateToBreadcrumb,
                         onQueryChange = viewModel::updateSearchQuery,
                         onSortFieldSelected = viewModel::setSortField,
                         onToggleSortOrder = viewModel::toggleSortOrder,
                         onToggleViewMode = viewModel::toggleViewMode,
+                        onToggleHiddenFiles = { viewModel.setShowHiddenFiles(!state.showHiddenFiles) },
                         onEnterSelection = viewModel::toggleSelectionMode,
                         onExitSelection = viewModel::exitSelectionMode,
                         onSelectAll = viewModel::selectAllVisible,
@@ -282,11 +291,18 @@ fun AetherFilesApp(
         if (state.settingsDialogOpen) {
             SettingsDialog(
                 themeMode = state.themeMode,
+                hasAllFilesAccess = state.hasAllFilesAccess,
+                showHiddenFiles = state.showHiddenFiles,
                 authorizedRoots = state.authorizedRoots,
                 onSelectTheme = viewModel::setThemeMode,
+                onRequestAllFilesAccess = {
+                    viewModel.dismissSettingsDialog()
+                    onRequestAllFilesAccess()
+                },
+                onToggleShowHiddenFiles = viewModel::setShowHiddenFiles,
                 onAuthorizeFolder = {
                     viewModel.dismissSettingsDialog()
-                    onRequestAuthorizeFolder()
+                    onRequestAuthorizeFolder(null)
                 },
                 onRevokeRoot = viewModel::revokeSafRoot,
                 onDismiss = viewModel::dismissSettingsDialog

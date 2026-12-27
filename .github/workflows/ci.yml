@@ -132,9 +132,9 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION_LABEL="${GITHUB_REF_NAME}"
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            VERSION_LABEL="v0.1.1-manual"
+            VERSION_LABEL="v0.1.2-manual"
           else
-            VERSION_LABEL="v0.1.1-ci"
+            VERSION_LABEL="v0.1.2-ci"
           fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           mkdir -p release-out
@@ -148,8 +148,12 @@ jobs:
           echo "Checking APK permissions..."
           PERMS="$("$BUILD_TOOLS/aapt2" dump permissions "$APK_OUT")"
           echo "$PERMS"
-          if echo "$PERMS" | grep -qE "android.permission.INTERNET|android.permission.MANAGE_EXTERNAL_STORAGE"; then
-            echo "Error: Forbidden permission leaked into Release APK!" >&2
+          if echo "$PERMS" | grep -qE "android.permission.INTERNET"; then
+            echo "Error: Forbidden INTERNET permission leaked into Release APK!" >&2
+            exit 1
+          fi
+          if ! echo "$PERMS" | grep -q "android.permission.MANAGE_EXTERNAL_STORAGE"; then
+            echo "Error: Expected MANAGE_EXTERNAL_STORAGE permission missing from Release APK!" >&2
             exit 1
           fi
 
@@ -330,17 +334,71 @@ jobs:
             exit 1
           fi
 
-          # 4. Verify home screen UI rendered
+          # 4. Verify ungranted home screen UI rendered with onboarding card and NO legacy demo sandbox
           if [ ! -s smoke-artifacts/emulator-window-dump.xml ]; then
             echo "Error: uiautomator dump failed or is empty!" >&2
             exit 1
           fi
-          if ! grep -q "AetherFiles" smoke-artifacts/emulator-window-dump.xml || ! grep -q "儲存空間總覽" smoke-artifacts/emulator-window-dump.xml; then
-            echo "Error: Home screen texts ('AetherFiles' / '儲存空間總覽') not found in UI dump!" >&2
+          if ! grep -q "AetherFiles" smoke-artifacts/emulator-window-dump.xml || ! grep -q "儲存空間總覽" smoke-artifacts/emulator-window-dump.xml || ! grep -q "所有檔案存取" smoke-artifacts/emulator-window-dump.xml; then
+            echo "Error: Home screen texts ('AetherFiles' / '儲存空間總覽' / '所有檔案存取') not found in UI dump!" >&2
             cat smoke-artifacts/emulator-window-dump.xml >&2
             exit 1
           fi
-          echo "SUCCESS: Release APK launched cleanly into AetherFiles home screen with zero crashes!"
+          if grep -q "Aether 空間" smoke-artifacts/emulator-window-dump.xml; then
+            echo "Error: Legacy 'Aether 空間' entry should not appear in v0.1.2!" >&2
+            cat smoke-artifacts/emulator-window-dump.xml >&2
+            exit 1
+          fi
+          echo "PASS (ungranted): Onboarding card rendered and no 'Aether 空間' present."
+
+          # 5. Dynamically grant MANAGE_EXTERNAL_STORAGE and verify live switch on resume without restart
+          echo "Granting MANAGE_EXTERNAL_STORAGE via appops..."
+          adb shell appops set --uid com.aether.files MANAGE_EXTERNAL_STORAGE allow
+          adb shell appops set com.aether.files MANAGE_EXTERNAL_STORAGE allow
+          adb shell appops get com.aether.files MANAGE_EXTERNAL_STORAGE || true
+          adb shell input keyevent KEYCODE_HOME
+          sleep 2
+          adb shell am start -W -n com.aether.files/.MainActivity
+          sleep 5
+
+          # Capture post-grant artifacts before assertions
+          adb logcat -d -b main -b crash -b events > smoke-artifacts/emulator-logcat.txt || true
+          adb exec-out screencap -p > smoke-artifacts/emulator-all-files.png || true
+          adb shell uiautomator dump /sdcard/window_dump_all_files.xml || true
+          adb pull /sdcard/window_dump_all_files.xml smoke-artifacts/emulator-all-files-dump.xml || true
+
+          if grep -E "FATAL EXCEPTION|NoSuchMethodException|am_crash.*com\.aether\.files" smoke-artifacts/emulator-logcat.txt; then
+            echo "Error: Detected crash after granting All Files Access!" >&2
+            exit 1
+          fi
+
+          APP_PID_AFTER="$(adb shell pidof com.aether.files | tr -d '\r' || true)"
+          echo "App PID before/after grant: $APP_PID -> ${APP_PID_AFTER:-<none>}"
+          if [ -z "$APP_PID_AFTER" ]; then
+            echo "Error: com.aether.files exited after resume!" >&2
+            tail -n 120 smoke-artifacts/emulator-logcat.txt >&2
+            exit 1
+          fi
+
+          if [ ! -s smoke-artifacts/emulator-all-files-dump.xml ]; then
+            echo "Error: post-grant uiautomator dump failed or is empty!" >&2
+            exit 1
+          fi
+          if ! grep -q "內部儲存空間" smoke-artifacts/emulator-all-files-dump.xml; then
+            echo "Error: Expected '內部儲存空間' after granting All Files Access!" >&2
+            cat smoke-artifacts/emulator-all-files-dump.xml >&2
+            exit 1
+          fi
+          if ! grep -qE "Download|Android" smoke-artifacts/emulator-all-files-dump.xml; then
+            echo "Error: Expected real internal storage folder ('Download' or 'Android') in UI dump!" >&2
+            cat smoke-artifacts/emulator-all-files-dump.xml >&2
+            exit 1
+          fi
+          if grep -q "Aether 空間" smoke-artifacts/emulator-all-files-dump.xml; then
+            echo "Error: Legacy 'Aether 空間' entry appeared in post-grant browse!" >&2
+            exit 1
+          fi
+          echo "SUCCESS: Release APK passed both ungranted onboarding and granted full /storage/emulated/0 browse with zero crashes!"
 
       - name: Upload emulator smoke test artifacts
         if: always()

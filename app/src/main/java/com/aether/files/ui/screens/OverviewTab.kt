@@ -24,15 +24,19 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +63,7 @@ fun OverviewTab(
     onOpenSettings: () -> Unit,
     onCategoryClick: (FileCategory) -> Unit,
     onRootClick: (StorageRoot) -> Unit,
+    onRequestAllFilesAccess: () -> Unit,
     onAuthorizeFolder: () -> Unit,
     onRequestMediaPermission: () -> Unit,
     onOpenTrash: () -> Unit,
@@ -192,6 +197,85 @@ fun OverviewTab(
             }
         }
 
+        // All Files Access Onboarding Card (shown when not yet granted)
+        if (!state.hasAllFilesAccess) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = extended.cyanSoftBg,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderSpecial,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "開啟「所有檔案存取」",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "完整瀏覽整個內部儲存空間",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "開啟後即可像其他檔案管理 App 一樣直接瀏覽 Download、Documents、Pictures、DCIM、Android 與外接 SD 卡，無須每個資料夾個別授權。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onRequestAllFilesAccess,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("前往設定開啟")
+                            }
+                            OutlinedButton(
+                                onClick = onAuthorizeFolder,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("先用資料夾授權")
+                            }
+                        }
+
+                        Text(
+                            text = "註：Android 11+ 系統仍限制其他 App 的 Android/data 與 Android/obb；/data/data 需 Root 權限（本版不支援）。本軟體零網路權限、不上傳檔案。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         // Storage Overview Card
         item {
             Surface(
@@ -239,14 +323,14 @@ fun OverviewTab(
             }
         }
 
-        // Media Permission Hint (only if not yet granted)
-        if (!state.hasMediaPermission) {
+        // Media Permission Hint (only when neither All Files Access nor MediaStore is granted)
+        if (!state.hasAllFilesAccess && !state.hasMediaPermission) {
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
-                    color = extended.cyanSoftBg,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, extended.cardBorder)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -260,7 +344,7 @@ fun OverviewTab(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "僅請求系統正規 MediaStore 讀取權限，絕不要求完整磁碟存取。",
+                                text = "暫不使用「所有檔案存取」時，也可透過系統 MediaStore 讀取權限統計圖片、影片與音樂。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -330,58 +414,83 @@ fun OverviewTab(
                     }
                 }
 
-                state.allAvailableRoots.forEach { root ->
+                if (state.allAvailableRoots.isEmpty()) {
                     Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onRootClick(root) },
+                        modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, extended.cardBorder),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Row(
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "尚未開啟儲存空間存取",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "請在上方開啟「所有檔案存取」以顯示內部儲存空間與 SD 卡，或點擊「授權資料夾」以 SAF 模式選擇特定目錄。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    state.allAvailableRoots.forEach { root ->
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onRootClick(root) },
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, extended.cardBorder),
+                            shape = RoundedCornerShape(14.dp)
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(extended.cyanSoftBg),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(extended.cyanSoftBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (root.isRemovable) Icons.Rounded.SdCard else Icons.Rounded.Storage,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = root.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = root.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Icon(
-                                    imageVector = Icons.Rounded.Storage,
+                                    imageVector = Icons.Rounded.ChevronRight,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = root.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = root.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }

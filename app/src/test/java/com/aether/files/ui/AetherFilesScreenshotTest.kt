@@ -33,22 +33,25 @@ class AetherFilesScreenshotTest {
 
     private fun sampleState(
         activeTab: AppTab,
-        themeMode: ThemeMode = ThemeMode.DARK
+        themeMode: ThemeMode = ThemeMode.DARK,
+        hasAllFilesAccess: Boolean = true
     ): AetherFilesUiState {
         val now = System.currentTimeMillis()
-        val localRoot = StorageRoot(
-            id = "local-workspace",
-            label = "Aether 空間",
-            uri = "/storage/aether",
+        val internalRoot = StorageRoot(
+            id = "volume:primary",
+            label = "內部儲存空間",
+            uri = "/storage/emulated/0",
             source = StorageSource.LOCAL_FILE,
-            subtitle = "應用程式專屬本機儲存空間"
+            subtitle = "/storage/emulated/0",
+            isRemovable = false
         )
-        val safDownloads = StorageRoot(
-            id = "saf-downloads",
-            label = "下載 (Downloads)",
-            uri = "content://com.android.externalstorage.documents/tree/primary%3ADownload",
-            source = StorageSource.SAF_DOCUMENT,
-            subtitle = "SAF 授權資料夾"
+        val sdCardRoot = StorageRoot(
+            id = "volume:sdcard",
+            label = "SD 卡",
+            uri = "/storage/1234-ABCD",
+            source = StorageSource.LOCAL_FILE,
+            subtitle = "外接儲存裝置 · /storage/1234-ABCD",
+            isRemovable = true
         )
         val gb = 1024L * 1024L * 1024L
         val mb = 1024L * 1024L
@@ -69,12 +72,13 @@ class AetherFilesScreenshotTest {
         )
 
         val browseItems = listOf(
-            FileItem("d1", "Aether 筆記", "/d1", "/root", "Aether 空間/Aether 筆記", true, 0L, now - 3600_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 4),
-            FileItem("d2", "旅遊相片 2026", "/d2", "/root", "Aether 空間/旅遊相片 2026", true, 0L, now - 86400_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 28),
-            FileItem("f1", "歡迎使用 AetherFiles.txt", "/f1", "/root", "Aether 空間/歡迎使用 AetherFiles.txt", false, 4_280L, now - 7200_000L, "text/plain", FileCategory.DOCUMENTS, StorageSource.LOCAL_FILE),
-            FileItem("f2", "AetherBanner.png", "", "/root", "Aether 空間/AetherBanner.png", false, 1_850_000L, now - 14400_000L, "image/png", FileCategory.IMAGES, StorageSource.LOCAL_FILE),
-            FileItem("f3", "AetherFiles-v0.1.0.apk", "/f3", "/root", "Aether 空間/AetherFiles-v0.1.0.apk", false, 8_420_000L, now - 21600_000L, "application/vnd.android.package-archive", FileCategory.APK, StorageSource.LOCAL_FILE),
-            FileItem("f4", "專案備份_202612.zip", "/f4", "/root", "Aether 空間/專案備份_202612.zip", false, 42_600_000L, now - 172800_000L, "application/zip", FileCategory.ARCHIVES, StorageSource.LOCAL_FILE)
+            FileItem("d1", "Download", "/storage/emulated/0/Download", "/storage/emulated/0", "內部儲存空間/Download", true, 0L, now - 3600_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 12),
+            FileItem("d2", "Documents", "/storage/emulated/0/Documents", "/storage/emulated/0", "內部儲存空間/Documents", true, 0L, now - 86400_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 6),
+            FileItem("d3", "Pictures", "/storage/emulated/0/Pictures", "/storage/emulated/0", "內部儲存空間/Pictures", true, 0L, now - 172800_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 28),
+            FileItem("d4", "DCIM", "/storage/emulated/0/DCIM", "/storage/emulated/0", "內部儲存空間/DCIM", true, 0L, now - 259200_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 4),
+            FileItem("d5", "Android", "/storage/emulated/0/Android", "/storage/emulated/0", "內部儲存空間/Android", true, 0L, now - 345600_000L, "vnd.android.document/directory", FileCategory.OTHER, StorageSource.LOCAL_FILE, childCount = 3),
+            FileItem("f1", "AetherFiles-v0.1.2.apk", "/storage/emulated/0/Download/AetherFiles-v0.1.2.apk", "/storage/emulated/0", "內部儲存空間/AetherFiles-v0.1.2.apk", false, 3_520_000L, now - 7200_000L, "application/vnd.android.package-archive", FileCategory.APK, StorageSource.LOCAL_FILE),
+            FileItem("f2", "專案備份_202612.zip", "/storage/emulated/0/Download/專案備份_202612.zip", "/storage/emulated/0", "內部儲存空間/專案備份_202612.zip", false, 42_600_000L, now - 14400_000L, "application/zip", FileCategory.ARCHIVES, StorageSource.LOCAL_FILE)
         )
 
         val imageCategoryFiles = listOf(
@@ -88,9 +92,9 @@ class AetherFilesScreenshotTest {
             TrashEntry(
                 id = "t1",
                 originalName = "舊版會議紀錄.pdf",
-                originalUri = "/doc/old.pdf",
-                originalParentUri = "/doc",
-                originalDisplayPath = "Aether 空間/文件/舊版會議紀錄.pdf",
+                originalUri = "/storage/emulated/0/Documents/old.pdf",
+                originalParentUri = "/storage/emulated/0/Documents",
+                originalDisplayPath = "內部儲存空間/Documents/舊版會議紀錄.pdf",
                 sourceName = StorageSource.LOCAL_FILE.name,
                 isDirectory = false,
                 sizeBytes = 3_420_000L,
@@ -101,10 +105,10 @@ class AetherFilesScreenshotTest {
             TrashEntry(
                 id = "t2",
                 originalName = "暫存影片素材",
-                originalUri = "/vid/tmp",
-                originalParentUri = "/vid",
-                originalDisplayPath = "下載/暫存影片素材",
-                sourceName = StorageSource.SAF_DOCUMENT.name,
+                originalUri = "/storage/emulated/0/Movies/tmp",
+                originalParentUri = "/storage/emulated/0/Movies",
+                originalDisplayPath = "內部儲存空間/Movies/暫存影片素材",
+                sourceName = StorageSource.LOCAL_FILE.name,
                 isDirectory = true,
                 sizeBytes = 128_500_000L,
                 mimeType = "vnd.android.document/directory",
@@ -113,18 +117,22 @@ class AetherFilesScreenshotTest {
             )
         )
 
+        val volumeRoots = if (hasAllFilesAccess) listOf(internalRoot, sdCardRoot) else emptyList()
+
         return AetherFilesUiState(
             activeTab = activeTab,
             themeMode = themeMode,
             storageSummary = summary,
-            hasMediaPermission = true,
-            localRoot = localRoot,
-            authorizedRoots = listOf(safDownloads),
-            activeRoot = localRoot,
-            breadcrumbs = listOf(
-                PathSegment("Aether 空間", localRoot.uri, StorageSource.LOCAL_FILE),
-                PathSegment("文件", "/docs", StorageSource.LOCAL_FILE)
-            ),
+            hasAllFilesAccess = hasAllFilesAccess,
+            hasMediaPermission = hasAllFilesAccess,
+            volumeRoots = volumeRoots,
+            authorizedRoots = emptyList(),
+            activeRoot = if (hasAllFilesAccess) internalRoot else null,
+            breadcrumbs = if (hasAllFilesAccess) {
+                listOf(PathSegment("內部儲存空間", internalRoot.uri, StorageSource.LOCAL_FILE))
+            } else {
+                emptyList()
+            },
             currentItems = browseItems,
             displayedItems = browseItems,
             selectedCategory = FileCategory.IMAGES,
@@ -132,9 +140,9 @@ class AetherFilesScreenshotTest {
                 FileCategory.IMAGES to imageCategoryFiles,
                 FileCategory.VIDEOS to emptyList(),
                 FileCategory.AUDIO to emptyList(),
-                FileCategory.DOCUMENTS to listOf(browseItems[2]),
-                FileCategory.APK to listOf(browseItems[4]),
-                FileCategory.ARCHIVES to listOf(browseItems[5])
+                FileCategory.DOCUMENTS to emptyList(),
+                FileCategory.APK to listOf(browseItems[5]),
+                FileCategory.ARCHIVES to listOf(browseItems[6])
             ),
             trashEntries = trashEntries
         )
@@ -146,6 +154,7 @@ class AetherFilesScreenshotTest {
         composeTestRule.setContent {
             AetherFilesApp(
                 viewModel = vm,
+                onRequestAllFilesAccess = {},
                 onRequestAuthorizeFolder = {},
                 onRequestMediaPermissions = {}
             )
@@ -156,26 +165,31 @@ class AetherFilesScreenshotTest {
 
     @Test
     fun capture_overview_dark() {
-        renderAndCapture(sampleState(AppTab.OVERVIEW, ThemeMode.DARK), "src/test/screenshots/overview_dark.png")
+        renderAndCapture(sampleState(AppTab.OVERVIEW, ThemeMode.DARK, hasAllFilesAccess = true), "src/test/screenshots/overview_dark.png")
     }
 
     @Test
     fun capture_overview_light() {
-        renderAndCapture(sampleState(AppTab.OVERVIEW, ThemeMode.LIGHT), "src/test/screenshots/overview_light.png")
+        renderAndCapture(sampleState(AppTab.OVERVIEW, ThemeMode.LIGHT, hasAllFilesAccess = true), "src/test/screenshots/overview_light.png")
+    }
+
+    @Test
+    fun capture_overview_onboarding_dark() {
+        renderAndCapture(sampleState(AppTab.OVERVIEW, ThemeMode.DARK, hasAllFilesAccess = false), "src/test/screenshots/overview_onboarding_dark.png")
     }
 
     @Test
     fun capture_browse_dark() {
-        renderAndCapture(sampleState(AppTab.BROWSE, ThemeMode.DARK), "src/test/screenshots/browse_dark.png")
+        renderAndCapture(sampleState(AppTab.BROWSE, ThemeMode.DARK, hasAllFilesAccess = true), "src/test/screenshots/browse_dark.png")
     }
 
     @Test
     fun capture_category_dark() {
-        renderAndCapture(sampleState(AppTab.CATEGORY, ThemeMode.DARK), "src/test/screenshots/category_dark.png")
+        renderAndCapture(sampleState(AppTab.CATEGORY, ThemeMode.DARK, hasAllFilesAccess = true), "src/test/screenshots/category_dark.png")
     }
 
     @Test
     fun capture_trash_dark() {
-        renderAndCapture(sampleState(AppTab.TRASH, ThemeMode.DARK), "src/test/screenshots/trash_dark.png")
+        renderAndCapture(sampleState(AppTab.TRASH, ThemeMode.DARK, hasAllFilesAccess = true), "src/test/screenshots/trash_dark.png")
     }
 }

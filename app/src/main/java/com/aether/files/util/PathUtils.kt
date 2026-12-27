@@ -145,4 +145,49 @@ object PathUtils {
         }
         return clean.joinToString("/")
     }
+
+    /**
+     * Detects Android OS-level restricted directories:
+     * - `/data/data` and `/data/user/<id>` require Root (not supported in v0.1.2).
+     * - On Android 11+, `Android/data`, `Android/obb`, and other apps' subdirectories
+     *   are restricted even with All Files Access (`MANAGE_EXTERNAL_STORAGE`).
+     */
+    fun detectDirectoryRestriction(
+        path: String,
+        ownPackageName: String,
+        isAndroid11OrHigher: Boolean
+    ): com.aether.files.model.DirectoryRestriction? {
+        val norm = normalizePath(path)
+        if (norm == "/data/data" ||
+            norm.startsWith("/data/data/") ||
+            Regex("^/data/user/[^/]+(/.*)?$").matches(norm)
+        ) {
+            return com.aether.files.model.DirectoryRestriction(
+                type = com.aether.files.model.DirectoryRestrictionType.APP_PRIVATE_ROOT_REQUIRED,
+                path = norm,
+                titleZh = "需要 Root 權限",
+                messageZh = "應用程式私有目錄（/data/data/<套件名稱>）受系統保護，需要 Root 權限才能存取；AetherFiles 本版本不支援 Root 模式。",
+                canTrySaf = false
+            )
+        }
+
+        if (!isAndroid11OrHigher) return null
+
+        val androidRestrictedMatch = Regex("^(.*/)?Android/(data|obb)(/([^/]+)(/.*)?)?$", RegexOption.IGNORE_CASE)
+            .matchEntire(norm)
+            ?: return null
+
+        val packageSegment = androidRestrictedMatch.groupValues.getOrNull(4).orEmpty()
+        if (packageSegment.isNotEmpty() && packageSegment == ownPackageName) {
+            return null
+        }
+
+        return com.aether.files.model.DirectoryRestriction(
+            type = com.aether.files.model.DirectoryRestrictionType.ANDROID_DATA_OR_OBB,
+            path = norm,
+            titleZh = "受 Android 11+ 系統限制",
+            messageZh = "即使已開啟「所有檔案存取」，Android 11 以上系統仍限制檔案管理器直接讀寫其他應用程式的 Android/data 與 Android/obb 目錄（/data/data 私有目錄則需 Root 權限，本版不支援）。您可以嘗試用 SAF 授權此資料夾，部分 Android 13+ 裝置仍可能由系統阻擋。",
+            canTrySaf = true
+        )
+    }
 }

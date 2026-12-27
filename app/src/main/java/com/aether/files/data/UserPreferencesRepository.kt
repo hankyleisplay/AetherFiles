@@ -27,7 +27,8 @@ data class UserPreferences(
     val sortConfig: SortConfig = SortConfig(),
     val viewMode: ViewMode = ViewMode.LIST,
     val safRoots: List<StorageRoot> = emptyList(),
-    val hasSeededWelcome: Boolean = false
+    val showHiddenFiles: Boolean = false,
+    val hasCleanedLegacyDemo: Boolean = false
 )
 
 open class UserPreferencesRepository(private val context: Context?) {
@@ -39,7 +40,8 @@ open class UserPreferencesRepository(private val context: Context?) {
         val SORT_ORDER = stringPreferencesKey("sort_order")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SAF_ROOTS = stringPreferencesKey("saf_roots_json")
-        val HAS_SEEDED_WELCOME = booleanPreferencesKey("has_seeded_welcome")
+        val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
+        val HAS_CLEANED_LEGACY_DEMO = booleanPreferencesKey("has_cleaned_legacy_demo")
     }
 
     open val preferencesFlow: Flow<UserPreferences>
@@ -65,7 +67,8 @@ open class UserPreferencesRepository(private val context: Context?) {
                 sortConfig = SortConfig(field = sortField, order = sortOrder),
                 viewMode = viewMode,
                 safRoots = safRoots,
-                hasSeededWelcome = prefs[Keys.HAS_SEEDED_WELCOME] ?: false
+                showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
+                hasCleanedLegacyDemo = prefs[Keys.HAS_CLEANED_LEGACY_DEMO] ?: false
             )
         }
 
@@ -85,6 +88,12 @@ open class UserPreferencesRepository(private val context: Context?) {
     open suspend fun setViewMode(mode: ViewMode) {
         context?.aetherDataStore?.edit { prefs ->
             prefs[Keys.VIEW_MODE] = mode.name
+        }
+    }
+
+    open suspend fun setShowHiddenFiles(show: Boolean) {
+        context?.aetherDataStore?.edit { prefs ->
+            prefs[Keys.SHOW_HIDDEN_FILES] = show
         }
     }
 
@@ -108,9 +117,9 @@ open class UserPreferencesRepository(private val context: Context?) {
         }
     }
 
-    open suspend fun markWelcomeSeeded() {
+    open suspend fun markLegacyDemoCleaned() {
         context?.aetherDataStore?.edit { prefs ->
-            prefs[Keys.HAS_SEEDED_WELCOME] = true
+            prefs[Keys.HAS_CLEANED_LEGACY_DEMO] = true
         }
     }
 }

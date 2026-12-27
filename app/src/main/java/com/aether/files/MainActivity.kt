@@ -1,5 +1,6 @@
 package com.aether.files
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -8,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.aether.files.data.MediaStoreScanner
+import com.aether.files.data.StorageVolumeManager
 import com.aether.files.ui.AetherFilesApp
 import com.aether.files.ui.AetherFilesViewModel
 
@@ -42,13 +44,25 @@ class MainActivity : ComponentActivity() {
 
             AetherFilesApp(
                 viewModel = viewModel,
-                onRequestAuthorizeFolder = {
-                    openDocumentTreeLauncher.launch(null)
+                onRequestAllFilesAccess = ::openAllFilesAccessSettings,
+                onRequestAuthorizeFolder = { initialUri: Uri? ->
+                    openDocumentTreeLauncher.launch(initialUri)
                 },
                 onRequestMediaPermissions = {
                     mediaPermissionsLauncher.launch(MediaStoreScanner.requiredMediaPermissions())
                 }
             )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onAppResumed()
+    }
+
+    private fun openAllFilesAccessSettings() {
+        runCatching {
+            startActivity(StorageVolumeManager.buildAllFilesAccessIntent(this))
         }
     }
 }

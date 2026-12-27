@@ -6,14 +6,16 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.aether.files.data.DemoWorkspaceSeeder
 import com.aether.files.data.FileRepository
+import com.aether.files.data.LegacyDemoCleanup
 import com.aether.files.data.MediaStoreScanner
 import com.aether.files.data.StorageStatsProvider
+import com.aether.files.data.StorageVolumeManager
 import com.aether.files.data.TextPreviewContent
 import com.aether.files.data.UserPreferences
 import com.aether.files.data.UserPreferencesRepository
 import com.aether.files.model.ClipboardState
+import com.aether.files.model.DirectoryRestriction
 import com.aether.files.model.FileCategory
 import com.aether.files.model.FileItem
 import com.aether.files.model.OperationProgress
@@ -40,7 +42,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 enum class AppTab(val labelZh: String) {
     OVERVIEW("總覽"),
@@ -68,14 +69,18 @@ data class AetherFilesUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val sortConfig: SortConfig = SortConfig(),
     val viewMode: ViewMode = ViewMode.LIST,
+    val showHiddenFiles: Boolean = false,
     val storageSummary: StorageSummary = StorageSummary.EMPTY,
+    val hasAllFilesAccess: Boolean = false,
     val hasMediaPermission: Boolean = false,
-    val localRoot: StorageRoot? = null,
+    val volumeRoots: List<StorageRoot> = emptyList(),
     val authorizedRoots: List<StorageRoot> = emptyList(),
     val activeRoot: StorageRoot? = null,
     val breadcrumbs: List<PathSegment> = emptyList(),
     val currentItems: List<FileItem> = emptyList(),
     val displayedItems: List<FileItem> = emptyList(),
+    val currentDirectoryRestriction: DirectoryRestriction? = null,
+    val isCurrentDirectoryUnreadable: Boolean = false,
     val searchQuery: String = "",
     val isLoadingBrowse: Boolean = false,
     val selectedCategory: FileCategory = FileCategory.IMAGES,
@@ -99,7 +104,8 @@ data class AetherFilesUiState(
     val textPreviewState: TextPreviewUiState? = null,
     val settingsDialogOpen: Boolean = false,
     val snackbarMessage: String? = null,
-    val startupWarningMessage: String? = null
+    val startupWarningMessage: String? = null,
+    val isBootstrapped: Boolean = false
 ) {
     val currentSegment: PathSegment?
         get() = breadcrumbs.lastOrNull()
@@ -107,12 +113,13 @@ data class AetherFilesUiState(
     val displayedCategoryItems: List<FileItem>
         get() {
             val raw = categoryFiles[selectedCategory].orEmpty()
-            val filtered = FileSorter.filterByName(raw, categorySearchQuery)
+            val visible = FileSorter.filterHidden(raw, showHiddenFiles)
+            val filtered = FileSorter.filterByName(visible, categorySearchQuery)
             return FileSorter.sort(filtered, sortConfig)
         }
 
     val allAvailableRoots: List<StorageRoot>
-        get() = listOfNotNull(localRoot) + authorizedRoots
+        get() = volumeRoots + authorizedRoots
 }
 
 class AetherFilesViewModel(
@@ -124,7 +131,15 @@ class AetherFilesViewModel(
     private val hasMediaPermissionProvider: (Application) -> Boolean = {
         MediaStoreScanner.hasMediaReadPermission(it)
     },
-    private val workspaceSeeder: suspend (File) -> Result<Unit> = DemoWorkspaceSeeder::seedIfEmpty
+    private val hasAllFilesAccessProvider: (Application) -> Boolean = {
+        StorageVolumeManager.hasAllFilesAccess(it)
+    },
+    private val volumeRootsProvider: (Application, Boolean) -> List<StorageRoot> = { app, hasAll ->
+        StorageVolumeManager.discoverStorageRoots(app, hasAll)
+    },
+    private val legacyDemoCleaner: suspend (Application) -> Int = { app ->
+        withContext(Dispatchers.IO) { LegacyDemoCleanup.cleanupLegacyWorkspaces(app) }
+    }
 ) : AndroidViewModel(application) {
 
     /**
@@ -140,18 +155,14 @@ class AetherFilesViewModel(
         initialStateOverride = null
     )
 
-    private val _uiState = MutableStateFlow(
-        initialStateOverride ?: run {
-            val initialLocalRoot = runCatching { fileRepository.defaultLocalRoot() }.getOrNull()
-            AetherFilesUiState(
-                localRoot = initialLocalRoot,
-                activeRoot = initialLocalRoot
-            )
-        }
-    )
+    private val _uiState = MutableStateFlow(initialStateOverride ?: AetherFilesUiState())
     val uiState: StateFlow<AetherFilesUiState> = _uiState.asStateFlow()
 
     private var activeOperationJob: Job? = null
+    private var bootstrapJob: Job? = null
+    private var resumeJob: Job? = null
+    private var loadDirectoryJob: Job? = null
+    private var refreshCategoriesJob: Job? = null
 
     init {
         if (initialStateOverride == null) {
@@ -160,7 +171,7 @@ class AetherFilesViewModel(
     }
 
     private fun bootstrap() {
-        viewModelScope.launch {
+        bootstrapJob = viewModelScope.launch {
             val startupWarnings = mutableListOf<String>()
 
             // 1. Preferences
@@ -168,51 +179,43 @@ class AetherFilesViewModel(
                 .onFailure { startupWarnings.add("無法讀取偏好設定，已套用預設值") }
                 .getOrElse { UserPreferences() }
 
-            // 2. Default local root (with internal fallback)
-            val localRoot = runCatching { fileRepository.defaultLocalRoot() }
-                .onFailure { startupWarnings.add("無法存取外部儲存空間，已降級至本機空間") }
-                .getOrElse {
-                    val fallbackPath = runCatching {
-                        File(getApplication<Application>().filesDir, "workspace").absolutePath
-                    }.getOrElse {
-                        runCatching { File(getApplication<Application>().cacheDir, "workspace").absolutePath }
-                            .getOrDefault("")
-                    }
-                    StorageRoot(
-                        id = "local-workspace",
-                        label = "Aether 空間",
-                        uri = fallbackPath,
-                        source = StorageSource.LOCAL_FILE,
-                        subtitle = "應用程式專屬本機儲存空間"
-                    )
-                }
-
-            // 3. First-launch welcome workspace seeding
-            if (!prefs.hasSeededWelcome) {
-                val seedResult = runCatching {
-                    val targetDir = runCatching { fileRepository.localWorkspaceRoot }
-                        .getOrElse { File(localRoot.uri) }
-                    workspaceSeeder(targetDir).getOrThrow()
-                }
-                if (seedResult.isSuccess) {
-                    runCatching { preferencesRepository.markWelcomeSeeded() }
+            // 2. One-time cleanup of legacy v0.1.0/v0.1.1 demo items (never touches user files or trash)
+            if (!prefs.hasCleanedLegacyDemo) {
+                val cleanupResult = runCatching { legacyDemoCleaner(getApplication()) }
+                val err = cleanupResult.exceptionOrNull()
+                if (err is CancellationException) throw err
+                if (cleanupResult.isSuccess) {
+                    runCatching { preferencesRepository.markLegacyDemoCleaned() }
                 } else {
-                    startupWarnings.add("無法初始化範例工作區，已略過")
+                    startupWarnings.add("無法清理舊版示範項目，已略過")
                 }
             }
 
-            // 4. Trash auto-purge (30-day retention)
+            // 3. Trash auto-purge (30-day retention)
             val purged = withContext(Dispatchers.IO) {
                 runCatching { fileRepository.trashRepository.purgeExpired() }
                     .onFailure { startupWarnings.add("無法自動清理逾期回收區項目") }
                     .getOrDefault(0)
             }
 
-            // 5. Trash list load
+            // 4. Trash list load
             val initialTrash = withContext(Dispatchers.IO) {
                 runCatching { fileRepository.trashRepository.listEntries() }
                     .onFailure { startupWarnings.add("無法讀取回收區清單") }
                     .getOrDefault(emptyList())
+            }
+
+            // 5. All Files Access check & storage volume discovery
+            val hasAllFiles = runCatching { hasAllFilesAccessProvider(getApplication()) }
+                .onFailure { startupWarnings.add("無法檢查所有檔案存取權限") }
+                .getOrDefault(false)
+
+            val volumes = if (hasAllFiles) {
+                runCatching { volumeRootsProvider(getApplication(), true) }
+                    .onFailure { startupWarnings.add("無法列舉儲存裝置卷冊") }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
             }
 
             // 6. Media permission check
@@ -227,32 +230,147 @@ class AetherFilesViewModel(
                 else -> null
             }
 
+            val initialRoot = when {
+                hasAllFiles && volumes.isNotEmpty() -> volumes.first()
+                prefs.safRoots.isNotEmpty() -> prefs.safRoots.first()
+                else -> null
+            }
+            val initialTab = if (hasAllFiles && volumes.isNotEmpty()) AppTab.BROWSE else AppTab.OVERVIEW
+            val initialBreadcrumbs = initialRoot?.let {
+                listOf(PathSegment(it.label, it.uri, it.source))
+            }.orEmpty()
+
             _uiState.update { state ->
                 state.copy(
+                    activeTab = initialTab,
                     themeMode = prefs.themeMode,
                     sortConfig = prefs.sortConfig,
                     viewMode = prefs.viewMode,
-                    localRoot = localRoot,
-                    authorizedRoots = prefs.safRoots,
-                    activeRoot = localRoot,
-                    breadcrumbs = listOf(
-                        PathSegment(localRoot.label, localRoot.uri, localRoot.source)
-                    ),
+                    showHiddenFiles = prefs.showHiddenFiles,
+                    hasAllFilesAccess = hasAllFiles,
                     hasMediaPermission = hasMediaPerm,
+                    volumeRoots = volumes,
+                    authorizedRoots = prefs.safRoots,
+                    activeRoot = initialRoot,
+                    breadcrumbs = initialBreadcrumbs,
                     trashEntries = initialTrash,
                     startupWarningMessage = combinedWarning,
-                    snackbarMessage = initialSnackbar
+                    snackbarMessage = initialSnackbar,
+                    isBootstrapped = true
                 )
             }
 
-            loadDirectory(
-                uri = localRoot.uri,
-                source = localRoot.source,
-                displayPath = localRoot.label,
-                resetTo = listOf(PathSegment(localRoot.label, localRoot.uri, localRoot.source))
-            )
+            if (initialRoot != null) {
+                loadDirectory(
+                    uri = initialRoot.uri,
+                    source = initialRoot.source,
+                    displayPath = initialRoot.label,
+                    resetTo = initialBreadcrumbs
+                )
+            }
             refreshCategoriesAndStorage()
         }
+    }
+
+    fun onAppResumed() {
+        resumeJob?.cancel()
+        resumeJob = viewModelScope.launch {
+            bootstrapJob?.join()
+            val prevState = _uiState.value
+            val newHasAllFiles = runCatching { hasAllFilesAccessProvider(getApplication()) }
+                .getOrDefault(prevState.hasAllFilesAccess)
+            val newVolumes = if (newHasAllFiles) {
+                runCatching { volumeRootsProvider(getApplication(), true) }
+                    .getOrDefault(prevState.volumeRoots)
+            } else {
+                emptyList()
+            }
+            val newMediaPerm = runCatching { hasMediaPermissionProvider(getApplication()) }
+                .getOrDefault(prevState.hasMediaPermission)
+
+            when {
+                !prevState.hasAllFilesAccess && newHasAllFiles && newVolumes.isNotEmpty() -> {
+                    val primary = newVolumes.first()
+                    val crumbs = listOf(PathSegment(primary.label, primary.uri, primary.source))
+                    _uiState.update {
+                        it.copy(
+                            hasAllFilesAccess = true,
+                            hasMediaPermission = newMediaPerm,
+                            volumeRoots = newVolumes,
+                            activeTab = AppTab.BROWSE,
+                            activeRoot = primary,
+                            breadcrumbs = crumbs,
+                            searchQuery = "",
+                            selectedIds = emptySet(),
+                            isSelectionMode = false,
+                            snackbarMessage = "已開啟所有檔案存取，現可瀏覽完整儲存空間"
+                        )
+                    }
+                    loadDirectory(primary.uri, primary.source, primary.label, resetTo = crumbs)
+                    refreshCategoriesAndStorage()
+                }
+                prevState.hasAllFilesAccess && !newHasAllFiles -> {
+                    val fallbackRoot = prevState.authorizedRoots.firstOrNull()
+                    val fallbackCrumbs = fallbackRoot?.let {
+                        listOf(PathSegment(it.label, it.uri, it.source))
+                    }.orEmpty()
+                    _uiState.update {
+                        it.copy(
+                            hasAllFilesAccess = false,
+                            hasMediaPermission = newMediaPerm,
+                            volumeRoots = emptyList(),
+                            activeRoot = fallbackRoot,
+                            breadcrumbs = fallbackCrumbs,
+                            currentItems = emptyList(),
+                            displayedItems = emptyList(),
+                            currentDirectoryRestriction = null,
+                            isCurrentDirectoryUnreadable = false,
+                            activeTab = AppTab.OVERVIEW,
+                            snackbarMessage = "已關閉所有檔案存取，已切換回資料夾授權模式"
+                        )
+                    }
+                    if (fallbackRoot != null) {
+                        loadDirectory(fallbackRoot.uri, fallbackRoot.source, fallbackRoot.label, resetTo = fallbackCrumbs)
+                    }
+                    refreshCategoriesAndStorage()
+                }
+                newHasAllFiles != prevState.hasAllFilesAccess ||
+                    newVolumes != prevState.volumeRoots ||
+                    newMediaPerm != prevState.hasMediaPermission -> {
+                    val activeStillExists = prevState.activeRoot?.let { active ->
+                        (newVolumes + prevState.authorizedRoots).any { it.uri == active.uri }
+                    } ?: false
+                    val nextActive = if (activeStillExists) {
+                        prevState.activeRoot
+                    } else {
+                        (newVolumes + prevState.authorizedRoots).firstOrNull()
+                    }
+                    _uiState.update {
+                        it.copy(
+                            hasAllFilesAccess = newHasAllFiles,
+                            hasMediaPermission = newMediaPerm,
+                            volumeRoots = newVolumes,
+                            activeRoot = nextActive
+                        )
+                    }
+                    if (!activeStillExists && nextActive != null) {
+                        selectRoot(nextActive)
+                    }
+                    refreshCategoriesAndStorage()
+                }
+            }
+        }
+    }
+
+    private fun computeDisplayedItems(
+        items: List<FileItem>,
+        query: String,
+        sortConfig: SortConfig,
+        showHiddenFiles: Boolean
+    ): List<FileItem> {
+        val visible = FileSorter.filterHidden(items, showHiddenFiles)
+        val filtered = FileSorter.filterByName(visible, query)
+        return FileSorter.sort(filtered, sortConfig)
     }
 
     fun selectTab(tab: AppTab) {
@@ -324,15 +442,35 @@ class AetherFilesViewModel(
         _uiState.update { state ->
             state.copy(
                 sortConfig = config,
-                displayedItems = FileSorter.sort(
-                    FileSorter.filterByName(state.currentItems, state.searchQuery),
-                    config
+                displayedItems = computeDisplayedItems(
+                    state.currentItems,
+                    state.searchQuery,
+                    config,
+                    state.showHiddenFiles
                 )
             )
         }
         viewModelScope.launch {
             runCatching { preferencesRepository.setSortConfig(config) }
         }
+    }
+
+    fun setShowHiddenFiles(show: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                showHiddenFiles = show,
+                displayedItems = computeDisplayedItems(
+                    state.currentItems,
+                    state.searchQuery,
+                    state.sortConfig,
+                    show
+                )
+            )
+        }
+        viewModelScope.launch {
+            runCatching { preferencesRepository.setShowHiddenFiles(show) }
+        }
+        refreshCategoriesAndStorage()
     }
 
     fun toggleViewMode() {
@@ -347,9 +485,11 @@ class AetherFilesViewModel(
         _uiState.update { state ->
             state.copy(
                 searchQuery = query,
-                displayedItems = FileSorter.sort(
-                    FileSorter.filterByName(state.currentItems, query),
-                    state.sortConfig
+                displayedItems = computeDisplayedItems(
+                    state.currentItems,
+                    query,
+                    state.sortConfig,
+                    state.showHiddenFiles
                 )
             )
         }
@@ -410,16 +550,24 @@ class AetherFilesViewModel(
                 ctx.contentResolver.releasePersistableUriPermission(Uri.parse(root.uri), flags)
             }
             runCatching { preferencesRepository.removeSafRoot(root.uri) }
-            val fallbackLocal = _uiState.value.localRoot ?: fileRepository.defaultLocalRoot()
-            val switchingAway = _uiState.value.activeRoot?.uri == root.uri
+            val currentState = _uiState.value
+            val remainingAuthorized = currentState.authorizedRoots.filterNot { it.uri == root.uri }
+            val switchingAway = currentState.activeRoot?.uri == root.uri
+            val fallbackRoot = (currentState.volumeRoots + remainingAuthorized).firstOrNull()
             _uiState.update { state ->
                 state.copy(
-                    authorizedRoots = state.authorizedRoots.filterNot { it.uri == root.uri },
+                    authorizedRoots = remainingAuthorized,
+                    activeRoot = if (switchingAway) fallbackRoot else state.activeRoot,
+                    breadcrumbs = if (switchingAway && fallbackRoot == null) emptyList() else state.breadcrumbs,
+                    currentItems = if (switchingAway && fallbackRoot == null) emptyList() else state.currentItems,
+                    displayedItems = if (switchingAway && fallbackRoot == null) emptyList() else state.displayedItems,
+                    currentDirectoryRestriction = if (switchingAway && fallbackRoot == null) null else state.currentDirectoryRestriction,
+                    isCurrentDirectoryUnreadable = if (switchingAway && fallbackRoot == null) false else state.isCurrentDirectoryUnreadable,
                     snackbarMessage = "已取消授權「${root.label}」"
                 )
             }
-            if (switchingAway) {
-                selectRoot(fallbackLocal)
+            if (switchingAway && fallbackRoot != null) {
+                selectRoot(fallbackRoot)
             }
             refreshCategoriesAndStorage()
         }
@@ -578,19 +726,24 @@ class AetherFilesViewModel(
         _uiState.update { it.copy(zipExtractState = null) }
     }
 
+    private fun resolveActionDestination(): Pair<String, StorageSource>? {
+        val state = _uiState.value
+        val currentSeg = state.currentSegment
+        if (state.activeTab == AppTab.BROWSE && currentSeg != null) {
+            return currentSeg.uri to currentSeg.source
+        }
+        val fallbackRoot = state.activeRoot ?: state.allAvailableRoots.firstOrNull()
+        return fallbackRoot?.let { it.uri to it.source }
+    }
+
     fun extractZip(item: FileItem, targetFolderName: String) {
-        val currentSeg = _uiState.value.currentSegment
-        val localRoot = _uiState.value.localRoot ?: fileRepository.defaultLocalRoot()
-        val destParentUri = if (_uiState.value.activeTab == AppTab.BROWSE && currentSeg != null) {
-            currentSeg.uri
-        } else {
-            localRoot.uri
+        val dest = resolveActionDestination()
+        if (dest == null) {
+            dismissZipExtractDialog()
+            showMessage("請先開啟「所有檔案存取」或授權一個資料夾後再解壓縮")
+            return
         }
-        val destSource = if (_uiState.value.activeTab == AppTab.BROWSE && currentSeg != null) {
-            currentSeg.source
-        } else {
-            localRoot.source
-        }
+        val (destParentUri, destSource) = dest
 
         dismissZipExtractDialog()
         runCancellableOperation(
@@ -612,18 +765,13 @@ class AetherFilesViewModel(
     }
 
     fun compressItemsToZip(items: List<FileItem>, zipName: String) {
-        val currentSeg = _uiState.value.currentSegment
-        val localRoot = _uiState.value.localRoot ?: fileRepository.defaultLocalRoot()
-        val destParentUri = if (_uiState.value.activeTab == AppTab.BROWSE && currentSeg != null) {
-            currentSeg.uri
-        } else {
-            localRoot.uri
+        val dest = resolveActionDestination()
+        if (dest == null) {
+            dismissZipCompressDialog()
+            showMessage("請先開啟「所有檔案存取」或授權一個資料夾後再壓縮")
+            return
         }
-        val destSource = if (_uiState.value.activeTab == AppTab.BROWSE && currentSeg != null) {
-            currentSeg.source
-        } else {
-            localRoot.source
-        }
+        val (destParentUri, destSource) = dest
 
         dismissZipCompressDialog()
         exitSelectionMode()
@@ -973,22 +1121,34 @@ class AetherFilesViewModel(
         displayPath: String,
         resetTo: List<PathSegment>
     ) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingBrowse = true, breadcrumbs = resetTo) }
-            val result = runCatching { fileRepository.listDirectory(uri, source, displayPath) }
+        loadDirectoryJob?.cancel()
+        loadDirectoryJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingBrowse = true,
+                    breadcrumbs = resetTo,
+                    currentDirectoryRestriction = null,
+                    isCurrentDirectoryUnreadable = false
+                )
+            }
+            val result = runCatching { fileRepository.listDirectoryDetailed(uri, source, displayPath) }
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
-            val items = result.getOrElse {
+            val detailed = result.getOrElse {
                 appendStartupWarning("無法載入資料夾「$displayPath」，已顯示空白清單")
-                emptyList()
+                com.aether.files.data.DirectoryListResult(items = emptyList(), isUnreadable = true)
             }
             _uiState.update { state ->
                 state.copy(
                     isLoadingBrowse = false,
-                    currentItems = items,
-                    displayedItems = FileSorter.sort(
-                        FileSorter.filterByName(items, state.searchQuery),
-                        state.sortConfig
+                    currentItems = detailed.items,
+                    currentDirectoryRestriction = detailed.restriction,
+                    isCurrentDirectoryUnreadable = detailed.isUnreadable,
+                    displayedItems = computeDisplayedItems(
+                        detailed.items,
+                        state.searchQuery,
+                        state.sortConfig,
+                        state.showHiddenFiles
                     )
                 )
             }
@@ -1027,10 +1187,13 @@ class AetherFilesViewModel(
     }
 
     private fun refreshCategoriesAndStorage() {
-        viewModelScope.launch {
+        refreshCategoriesJob?.cancel()
+        refreshCategoriesJob = viewModelScope.launch {
             _uiState.update { it.copy(isScanningCategories = true) }
-            val roots = _uiState.value.authorizedRoots
-            val scanResult = runCatching { fileRepository.scanAllCategories(roots) }
+            val currentState = _uiState.value
+            val roots = currentState.allAvailableRoots
+            val includeHidden = currentState.showHiddenFiles
+            val scanResult = runCatching { fileRepository.scanAllCategories(roots, includeHidden) }
             val scanErr = scanResult.exceptionOrNull()
             if (scanErr is CancellationException) throw scanErr
             val scanned = scanResult.getOrElse {

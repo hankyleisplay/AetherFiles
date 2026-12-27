@@ -3,9 +3,12 @@ package com.aether.files.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import com.aether.files.model.DirectoryRestriction
 import com.aether.files.model.FileCategory
 import com.aether.files.model.FileItem
 import com.aether.files.model.OperationProgress
@@ -36,30 +39,20 @@ data class TextPreviewContent(
     val lineCount: Int
 )
 
+data class DirectoryListResult(
+    val items: List<FileItem>,
+    val restriction: DirectoryRestriction? = null,
+    val isUnreadable: Boolean = false
+)
+
 open class FileRepository(
     private val context: Context,
-    val localWorkspaceRoot: File = resolveDefaultWorkspaceRoot(context),
     val trashRepository: TrashRepository = TrashRepository(resolveDefaultTrashDir(context))
 ) {
     private val bufferSize = 64 * 1024
 
     companion object {
-        fun resolveDefaultWorkspaceRoot(context: Context): File {
-            val externalCandidate = runCatching { context.getExternalFilesDir(null) }.getOrNull()
-            if (externalCandidate != null) {
-                val usable = runCatching {
-                    (externalCandidate.exists() || externalCandidate.mkdirs()) && externalCandidate.canWrite()
-                }.getOrDefault(false)
-                if (usable) return externalCandidate
-            }
-
-            val internalDir = runCatching { File(context.filesDir, "workspace") }
-                .getOrElse { File(context.cacheDir, "workspace") }
-            runCatching {
-                if (!internalDir.exists()) internalDir.mkdirs()
-            }
-            return internalDir
-        }
+        private const val MAX_SCAN_FILES = 25_000
 
         fun resolveDefaultTrashDir(context: Context): File {
             val trashDir = runCatching { File(context.filesDir, "aether_trash") }
@@ -71,29 +64,59 @@ open class FileRepository(
         }
     }
 
-    open fun defaultLocalRoot(): StorageRoot = StorageRoot(
-        id = "local-workspace",
-        label = "Aether 空間",
-        uri = localWorkspaceRoot.absolutePath,
-        source = StorageSource.LOCAL_FILE,
-        subtitle = "應用程式專屬本機儲存空間"
-    )
+    open fun resolveFallbackOutputDir(folderName: String): File {
+        val target = if (StorageVolumeManager.hasAllFilesAccess(context)) {
+            runCatching {
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "AetherFiles/$folderName"
+                )
+            }.getOrElse { File(context.filesDir, folderName) }
+        } else {
+            runCatching { File(context.filesDir, folderName) }
+                .getOrElse { File(context.cacheDir, folderName) }
+        }
+        runCatching {
+            if (!target.exists()) target.mkdirs()
+        }
+        return target
+    }
+
+    open suspend fun listDirectoryDetailed(
+        parentUri: String,
+        source: StorageSource,
+        parentDisplayPath: String
+    ): DirectoryListResult = withContext(Dispatchers.IO) {
+        when (source) {
+            StorageSource.LOCAL_FILE -> listLocalDirectoryDetailed(File(parentUri), parentDisplayPath)
+            StorageSource.SAF_DOCUMENT -> DirectoryListResult(
+                items = listSafDirectory(Uri.parse(parentUri), parentDisplayPath)
+            )
+            StorageSource.MEDIA_STORE -> DirectoryListResult(items = emptyList())
+        }
+    }
 
     open suspend fun listDirectory(
         parentUri: String,
         source: StorageSource,
         parentDisplayPath: String
-    ): List<FileItem> = withContext(Dispatchers.IO) {
-        when (source) {
-            StorageSource.LOCAL_FILE -> listLocalDirectory(File(parentUri), parentDisplayPath)
-            StorageSource.SAF_DOCUMENT -> listSafDirectory(Uri.parse(parentUri), parentDisplayPath)
-            StorageSource.MEDIA_STORE -> emptyList()
-        }
-    }
+    ): List<FileItem> = listDirectoryDetailed(parentUri, source, parentDisplayPath).items
 
-    private fun listLocalDirectory(dir: File, parentDisplayPath: String): List<FileItem> {
-        if (!dir.exists()) dir.mkdirs()
-        return dir.listFiles().orEmpty().map { file ->
+    private fun listLocalDirectoryDetailed(dir: File, parentDisplayPath: String): DirectoryListResult {
+        val restriction = PathUtils.detectDirectoryRestriction(
+            path = dir.absolutePath,
+            ownPackageName = context.packageName,
+            isAndroid11OrHigher = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        )
+        val rawFiles = runCatching { dir.listFiles() }.getOrNull()
+        if (rawFiles == null) {
+            return DirectoryListResult(
+                items = emptyList(),
+                restriction = restriction,
+                isUnreadable = true
+            )
+        }
+        val items = rawFiles.map { file ->
             val isDir = file.isDirectory
             val mime = if (isDir) DocumentsContract.Document.MIME_TYPE_DIR else FileClassifier.mimeTypeFor(file.name)
             FileItem(
@@ -108,9 +131,14 @@ open class FileRepository(
                 mimeType = mime,
                 category = FileClassifier.classify(file.name, mime, isDir),
                 source = StorageSource.LOCAL_FILE,
-                childCount = if (isDir) file.listFiles()?.size ?: 0 else null
+                childCount = if (isDir) runCatching { file.listFiles()?.size }.getOrNull() else null
             )
         }
+        return DirectoryListResult(
+            items = items,
+            restriction = restriction,
+            isUnreadable = false
+        )
     }
 
     private fun listSafDirectory(treeOrDocUri: Uri, parentDisplayPath: String): List<FileItem> {
@@ -477,7 +505,7 @@ open class FileRepository(
                 }.getOrDefault(false)
 
                 if (!restoredToOriginal) {
-                    val fallbackDir = File(localWorkspaceRoot, "已還原").apply { mkdirs() }
+                    val fallbackDir = resolveFallbackOutputDir("已還原")
                     val existing = fallbackDir.list().orEmpty().toSet()
                     val targetName = PathUtils.resolveConflictName(entry.originalName, existing, entry.isDirectory)
                     copyLocalRecursively(payload, File(fallbackDir, targetName))
@@ -662,8 +690,7 @@ open class FileRepository(
                     }
                 }
                 StorageSource.MEDIA_STORE -> {
-                    // Fallback to local workspace when initiated from category view
-                    val fallbackDir = File(localWorkspaceRoot, "已解壓縮").apply { mkdirs() }
+                    val fallbackDir = resolveFallbackOutputDir("已解壓縮")
                     extractZip(item, fallbackDir.absolutePath, StorageSource.LOCAL_FILE, cleanName, onProgress)
                         .getOrThrow()
                 }
@@ -705,31 +732,60 @@ open class FileRepository(
     }
 
     open suspend fun scanAllCategories(
-        authorizedRoots: List<StorageRoot>
+        roots: List<StorageRoot>,
+        includeHidden: Boolean = false
     ): Map<FileCategory, List<FileItem>> = withContext(Dispatchers.IO) {
         val merged = FileCategory.browsableCategories.associateWith { mutableListOf<FileItem>() }
         val seenKeys = mutableSetOf<String>()
+        var scannedCount = 0
 
-        fun addIfUnique(item: FileItem) {
-            if (item.category !in merged) return
+        fun addIfUnique(item: FileItem): Boolean {
+            if (!includeHidden && item.name.startsWith(".")) return true
+            if (item.category !in merged) return true
             val dedupKey = "${item.name.lowercase()}|${item.sizeBytes}|${item.lastModifiedMillis / 1000L}"
             if (seenKeys.add(dedupKey)) {
                 merged.getValue(item.category).add(item)
+                scannedCount++
             }
+            return scannedCount < MAX_SCAN_FILES
         }
 
         // 1. MediaStore scan (regular permissions)
-        MediaStoreScanner.scanAllCategories(context).values.flatten().forEach(::addIfUnique)
+        MediaStoreScanner.scanAllCategories(context).values.flatten().forEach {
+            if (!addIfUnique(it)) return@withContext merged
+        }
 
-        // 2. App-private local workspace scan
-        if (localWorkspaceRoot.exists()) {
-            scanLocalRecursive(localWorkspaceRoot, defaultLocalRoot().label, depth = 0, maxDepth = 5, ::addIfUnique)
+        // 2. Real local storage roots (internal storage & mounted SD cards)
+        for (root in roots) {
+            if (root.source != StorageSource.LOCAL_FILE) continue
+            val dir = File(root.uri)
+            if (dir.exists()) {
+                scanLocalRecursive(
+                    dir = dir,
+                    displayPath = root.label,
+                    depth = 0,
+                    maxDepth = 5,
+                    includeHidden = includeHidden,
+                    shouldContinue = { scannedCount < MAX_SCAN_FILES },
+                    onFile = ::addIfUnique
+                )
+            }
+            if (scannedCount >= MAX_SCAN_FILES) break
         }
 
         // 3. Authorized SAF roots scan (bounded depth so huge trees stay responsive)
-        for (root in authorizedRoots) {
+        for (root in roots) {
             if (root.source != StorageSource.SAF_DOCUMENT) continue
-            scanSafRecursive(Uri.parse(root.uri), root.label, depth = 0, maxDepth = 3, ::addIfUnique)
+            if (scannedCount >= MAX_SCAN_FILES) break
+            scanSafRecursive(
+                uri = Uri.parse(root.uri),
+                displayPath = root.label,
+                depth = 0,
+                maxDepth = 3,
+                includeHidden = includeHidden,
+                shouldContinue = { scannedCount < MAX_SCAN_FILES },
+                onFile = ::addIfUnique
+            )
         }
 
         merged
@@ -942,18 +998,38 @@ open class FileRepository(
         displayPath: String,
         depth: Int,
         maxDepth: Int,
-        onFile: (FileItem) -> Unit
+        includeHidden: Boolean,
+        shouldContinue: () -> Boolean,
+        onFile: (FileItem) -> Boolean
     ) {
-        if (depth > maxDepth) return
+        if (depth > maxDepth || !shouldContinue()) return
         currentCoroutineContext().ensureActive()
-        for (child in dir.listFiles().orEmpty()) {
+        val restriction = PathUtils.detectDirectoryRestriction(
+            path = dir.absolutePath,
+            ownPackageName = context.packageName,
+            isAndroid11OrHigher = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        )
+        if (restriction != null) return
+
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+        for (child in children) {
+            if (!shouldContinue()) return
+            if (!includeHidden && child.name.startsWith(".")) continue
             val childDisplay = "$displayPath/${child.name}"
             if (child.isDirectory) {
-                scanLocalRecursive(child, childDisplay, depth + 1, maxDepth, onFile)
+                scanLocalRecursive(
+                    dir = child,
+                    displayPath = childDisplay,
+                    depth = depth + 1,
+                    maxDepth = maxDepth,
+                    includeHidden = includeHidden,
+                    shouldContinue = shouldContinue,
+                    onFile = onFile
+                )
             } else {
                 val mime = FileClassifier.mimeTypeFor(child.name)
                 val category = FileClassifier.classify(child.name, mime, isDirectory = false)
-                onFile(
+                val keepGoing = onFile(
                     FileItem(
                         id = "local:${child.absolutePath}",
                         name = child.name,
@@ -968,6 +1044,7 @@ open class FileRepository(
                         source = StorageSource.LOCAL_FILE
                     )
                 )
+                if (!keepGoing) return
             }
         }
     }
@@ -977,16 +1054,28 @@ open class FileRepository(
         displayPath: String,
         depth: Int,
         maxDepth: Int,
-        onFile: (FileItem) -> Unit
+        includeHidden: Boolean,
+        shouldContinue: () -> Boolean,
+        onFile: (FileItem) -> Boolean
     ) {
-        if (depth > maxDepth) return
+        if (depth > maxDepth || !shouldContinue()) return
         currentCoroutineContext().ensureActive()
         val children = listSafDirectory(uri, displayPath)
         for (child in children) {
+            if (!shouldContinue()) return
+            if (!includeHidden && child.name.startsWith(".")) continue
             if (child.isDirectory) {
-                scanSafRecursive(Uri.parse(child.uri), child.displayPath, depth + 1, maxDepth, onFile)
+                scanSafRecursive(
+                    uri = Uri.parse(child.uri),
+                    displayPath = child.displayPath,
+                    depth = depth + 1,
+                    maxDepth = maxDepth,
+                    includeHidden = includeHidden,
+                    shouldContinue = shouldContinue,
+                    onFile = onFile
+                )
             } else {
-                onFile(child)
+                if (!onFile(child)) return
             }
         }
     }
