@@ -166,7 +166,7 @@ object PathUtils {
                 type = com.aether.files.model.DirectoryRestrictionType.APP_PRIVATE_ROOT_REQUIRED,
                 path = norm,
                 titleZh = "需要 Root 權限",
-                messageZh = "應用程式私有目錄（/data/data/<套件名稱>）受系統保護，需要 Root 權限才能存取；AetherFiles 本版本不支援 Root 模式。",
+                messageZh = "應用程式私有目錄（/data/data/<套件名稱>）受系統保護，需要 Root 權限才能存取。若裝置已取得 Root（Magisk／KernelSU／APatch），可在設定頁開啟「Root 模式」後瀏覽。",
                 canTrySaf = false
             )
         }
@@ -186,7 +186,7 @@ object PathUtils {
             type = com.aether.files.model.DirectoryRestrictionType.ANDROID_DATA_OR_OBB,
             path = norm,
             titleZh = "受 Android 11+ 系統限制",
-            messageZh = "即使已開啟「所有檔案存取」，Android 11 以上系統仍限制檔案管理器直接讀寫其他應用程式的 Android/data 與 Android/obb 目錄（/data/data 私有目錄則需 Root 權限，本版不支援）。您可以嘗試用 SAF 授權此資料夾，部分 Android 13+ 裝置仍可能由系統阻擋。",
+            messageZh = "即使已開啟「所有檔案存取」，Android 11 以上系統仍限制檔案管理器直接讀寫其他應用程式的 Android/data 與 Android/obb 目錄。您可以改用「Shizuku 模式」或「Root 模式」瀏覽，或嘗試用 SAF 授權此資料夾（部分 Android 13+ 裝置仍可能由系統阻擋）。",
             canTrySaf = true
         )
     }

@@ -45,12 +45,21 @@ fun SettingsDialog(
     hasAllFilesAccess: Boolean,
     showHiddenFiles: Boolean,
     autoCheckUpdates: Boolean,
+    autoBackupOnSave: Boolean,
+    shizukuStatus: com.aether.files.privileged.ShizukuStatus,
+    rootStatus: com.aether.files.privileged.RootStatus,
+    rootModeEnabled: Boolean,
+    rootPermissionDenied: Boolean,
     updateState: UpdateUiState,
     authorizedRoots: List<StorageRoot>,
     onSelectTheme: (ThemeMode) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onToggleShowHiddenFiles: (Boolean) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onToggleAutoBackupOnSave: (Boolean) -> Unit,
+    onRequestShizukuPermission: () -> Unit,
+    onOpenShizukuWebsite: () -> Unit,
+    onToggleRootMode: (Boolean) -> Unit,
     onCheckUpdatesNow: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onAuthorizeFolder: () -> Unit,
@@ -194,7 +203,7 @@ fun SettingsDialog(
                         }
                     }
                     Text(
-                        text = "開啟後可直接瀏覽整個內部儲存空間與 SD 卡。Android 11+ 仍限制其他 App 的 Android/data 與 Android/obb；/data/data 私有目錄需 Root（本版不支援）。",
+                        text = "開啟後可直接瀏覽整個內部儲存空間與 SD 卡。Android 11+ 仍限制其他 App 的 Android/data 與 Android/obb；可使用下方 Shizuku 模式或 Root 模式存取。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -205,7 +214,66 @@ fun SettingsDialog(
 
                 HorizontalDivider()
 
-                // Hidden files toggle
+                // Shizuku Mode
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Shizuku 模式", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = shizukuStatus.labelZh,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (shizukuStatus == com.aether.files.privileged.ShizukuStatus.AUTHORIZED) extended.audio else extended.warningColor
+                        )
+                    }
+                    Text(
+                        text = "授權後以 shell（uid 2000）身分瀏覽 /、Android/data、Android/obb 等目錄並支援靜默安裝確認。請注意 Shizuku 不是 Root，/data/data/<package> 多數仍無法讀取。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (shizukuStatus) {
+                            com.aether.files.privileged.ShizukuStatus.NOT_INSTALLED -> {
+                                OutlinedButton(onClick = onOpenShizukuWebsite) { Text("前往 Shizuku 官網") }
+                            }
+                            com.aether.files.privileged.ShizukuStatus.UNAUTHORIZED -> {
+                                OutlinedButton(onClick = onRequestShizukuPermission) { Text("請求 Shizuku 授權") }
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Root Mode
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Root 模式（su）", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "狀態：${rootStatus.labelZh}。支援瀏覽 /data/data 與 chmod／chown。" +
+                                    if (rootPermissionDenied) "（先前已拒絕，需在 Magisk/KernelSU/APatch 中手動允許）" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = rootModeEnabled,
+                            onCheckedChange = onToggleRootMode
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Hidden files & Text Editor backup toggles
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -225,6 +293,25 @@ fun SettingsDialog(
                     Switch(
                         checked = showHiddenFiles,
                         onCheckedChange = onToggleShowHiddenFiles
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("文字編輯器自動備份 .bak", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "存檔前在同目錄保留 .bak 備份檔",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = autoBackupOnSave,
+                        onCheckedChange = onToggleAutoBackupOnSave
                     )
                 }
 
@@ -341,7 +428,7 @@ fun SettingsDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "本機優先、無廣告、無追蹤、絕不上傳您的檔案。INTERNET 與 REQUEST_INSTALL_PACKAGES 權限僅用於檢查與下載安裝 GitHub 官方發布更新。本專案透過 GitHub 發布（非 Google Play）。",
+                                text = "本機優先、無廣告、無追蹤、絕不上傳您的檔案。INTERNET 僅用於 GitHub 官方更新與使用者手動啟動的區網伺服器；REQUEST_INSTALL_PACKAGES／REQUEST_DELETE_PACKAGES／QUERY_ALL_PACKAGES 用於 APK 檢視安裝與已安裝 App 管理；FOREGROUND_SERVICE_DATA_SYNC 與 POST_NOTIFICATIONS 用於區網伺服器通知；USE_BIOMETRIC 用於保險箱生物辨識。本專案透過 GitHub 發布（非 Google Play）。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

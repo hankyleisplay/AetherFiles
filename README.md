@@ -2,7 +2,7 @@
 
 # AetherFiles
 
-> **Aether 系列的 Android 檔案管理器 · v0.1.2**
+> **Aether 系列的 Android 檔案管理器 · v0.1.3**
 > **本機優先 · 隱私優先 · 開源 · 繁體中文介面**
 
 [![Release](https://img.shields.io/github/v/release/hankyleisplay/AetherFiles?color=22d3ee&label=Release)](https://github.com/hankyleisplay/AetherFiles/releases/latest)
@@ -42,8 +42,8 @@
       <img src="docs/screenshots/category_dark.png" alt="AetherFiles Category Dark" width="240" />
     </td>
     <td align="center" width="33%">
-      <strong>回收區（保留 30 天）</strong><br /><br />
-      <img src="docs/screenshots/trash_dark.png" alt="AetherFiles Trash Dark" width="240" />
+      <strong>進階工具頁（深色）</strong><br /><br />
+      <img src="docs/screenshots/tools_dark.png" alt="AetherFiles Tools Dark" width="240" />
     </td>
   </tr>
 </table>
@@ -52,35 +52,40 @@
 
 ## ✨ 核心功能
 
-1. **所有檔案存取與完整儲存瀏覽**：授權「所有檔案存取」後，直接瀏覽內部儲存空間 `/storage/emulated/0`（`Download`、`Documents`、`Pictures`、`DCIM`、`Android` 等全部可見）以及已掛載的外接 SD 卡／儲存卷冊；從系統設定返回 App 後自動偵測切換，無需重啟。未授權時也可選擇 SAF 單一資料夾授權模式。
-2. **App 內安全自動更新**：設定頁提供「應用程式更新」區塊，顯示目前版本、支援手動檢查更新與自動檢查開關（預設開啟、最多每 24 小時檢查一次，絕不靜默下載）；僅從 GitHub 官方 HTTPS 網域下載，安裝前強制驗證 SHA-256、套件名稱、版本代碼與簽章憑證指紋。
-3. **隱藏檔案顯示開關**：支援切換顯示 `.` 開頭的隱藏檔案與資料夾（預設關閉，設定會永久保存），瀏覽頁標題列與設定頁皆可一鍵切換。
-4. **檔案瀏覽與麵包屑導航**：支援清單／格狀檢視切換、資料夾／檔案圖示、大小與修改日期顯示，以及可點擊跳轉的麵包屑路徑列。
-5. **完整檔案操作與 30 天回收區**：支援開啟、新增資料夾、重新命名、複製、移動、貼上與長按多選批次操作。所有刪除操作皆會先彈出確認視窗，並優先移至「回收區」保留 30 天，可隨時還原；大量檔案操作皆顯示進度並可隨時取消。
-6. **六大分類檢視**：一鍵依「圖片、影片、音樂、文件、APK、壓縮檔」快速尋找檔案，支援在分類內即時搜尋、排序與檢視切換。
-7. **即時搜尋與自然排序**：依名稱即時搜尋（不分大小寫）；支援依「名稱、大小、日期」排序及升序／降序切換，資料夾永遠置頂並採用自然數字排序（`img2.png` < `img10.png`）。
-8. **儲存空間總覽**：顯示總容量、已使用、可用空間與圓環比例圖／分段佔用長條圖，搭配各分類檔案數與容量統計卡片。
-9. **內建檔案預覽**：圖片縮圖與全螢幕雙指縮放／雙擊預覽、文字檔／程式碼全螢幕預覽（行號、自動換行、字體縮放、一鍵複製）；其他類型透過 `FileProvider` 安全交由系統 App 開啟。
-10. **ZIP 壓縮與解壓縮**：支援本機與 SAF 授權資料夾的 ZIP 串流壓縮、內容檢視與安全解壓縮（內建 ZipSlip 路徑穿越防護）。
+1. **所有檔案存取與完整瀏覽**：授權後直接瀏覽 `/storage/emulated/0` 與外接 SD 卡；未授權時維持 SAF 授權模式，並保留收藏書籤、最近開啟、雙欄模式（平板／橫向）、遞迴搜尋篩選、新增檔案／資料夾、批次更名與同名衝突處理對話框（覆蓋／跳過／保留兩份／全部套用）。
+2. **APK 檢視器與完整安裝器**：點擊 `.apk`／`.apks`／`.xapk`／`.apkm` 先進檢視器（圖示、版本對比與降版警告、危險權限標示、元件清單、簽章憑證、內部檔案瀏覽與單檔解壓），支援系統 `PackageInstaller.Session` 分割安裝、OBB 資產複製、多選批次安裝，以及經權限確認後的 Shizuku／Root 靜默安裝。
+3. **內建媒體播放與強化預覽**：Media3 ExoPlayer 支援影片（`mp4`/`mkv`/`webm`/`mov` 倍速、比例、全螢幕、字幕軌）與音訊（`mp3`/`flac`/`wav`/`m4a`/`ogg` 封面、進度、倍速）；圖片檢視支援左右滑動切換同資料夾圖片與 GIF 動畫。
+4. **檔案編輯、PDF 與多格式封存**：內建文字編輯器（行號、搜尋取代、字體縮放、UTF-8/BOM/Big5/GBK 偵測、未存檔提醒、存檔自動 `.bak` 備份）；`PdfRenderer` 逐頁 PDF 瀏覽；支援 ZIP（含 AES-256 密碼）、TAR、GZ/TGZ、BZ2/TBZ2、XZ、7Z 瀏覽與解壓（RAR 因專有授權限制誠實提示並提供外部開啟）。
+5. **檔案屬性與雜湊**：顯示完整路徑、大小、修改時間、POSIX 權限位元與擁有者，支援計算並複製 MD5／SHA-1／SHA-256，Root 模式下可執行 `chmod`／`chown`。
+6. **Shizuku 與 Root 特權瀏覽**：整合 Shizuku（shell `uid 2000`，可進 `Android/data`、`Android/obb` 與部分根目錄）與 Root（`su`，可讀寫 `/data/data/<package>`），身分標示明確，刪除特權路徑須額外二次確認並核對完整路徑。
+7. **已安裝 App 管理**：區分使用者／系統 App，檢視大小與權限、萃取 `.apk`／`.apks` 備份、解除安裝、停用／啟用、強制停止、清除快取與資料（二次確認）。
+8. **儲存空間分析**：遞迴資料夾大小排行（可取消）、大檔案清單、重複檔案偵測（大小 → 部分雜湊 → 完整 SHA-256，絕不自動刪除）。
+9. **區網傳檔（HTTP / WebDAV）**：預設關閉，啟動前提示區網風險；提供瀏覽器網頁介面與 WebDAV 服務、QR Code 連線、帳號密碼 Basic Auth、唯讀／讀寫切換及常駐通知一鍵停止。
+10. **加密保險箱（AES-256-GCM）**：金鑰由 Android Keystore 保護（絕不離開裝置、排除於雲端備份），支援 PIN／生物辨識解鎖、加密移入與解密移出、離線預覽，離開逾時自動上鎖並清除暫存檔。
+11. **內建終端機**：於目前資料夾依一般 Shell／Shizuku／Root 身分執行指令，含指令歷史、常用指令快捷列、輸出複製、Ctrl+C 中斷與危險指令（如 `rm -rf /`）執行前確認。
+12. **App 內安全自動更新**：沿用 GitHub Releases 官方 HTTPS 網域白名單與 4 重驗證（SHA-256、套件名、versionCode、簽章憑證），絕不靜默下載或安裝。
 
 ## 🔒 權限與系統限制
 
 AetherFiles 延續 Aether 系列的一貫原則：**本機優先、無廣告、無追蹤、絕不上傳使用者檔案**。
 
-- **`INTERNET` 與 `REQUEST_INSTALL_PACKAGES`**：**僅用於 App 內檢查與下載安裝 GitHub Releases 官方更新**（並以 `usesCleartextTraffic="false"` 與 HTTPS 網域白名單限制僅連線至 `api.github.com`、`github.com`、`objects.githubusercontent.com` 與 `release-assets.githubusercontent.com`）；所有檔案瀏覽與操作皆完全本機執行，絕不上傳任何檔案。
-- **所有檔案存取（`MANAGE_EXTERNAL_STORAGE`）**：用於像一般檔案管理器一樣直接瀏覽與管理整個內部儲存空間與 SD 卡，**完全選擇性**；您也可以選擇「先用資料夾授權」維持 SAF 模式。
-- **回收區排除雲端備份**：`aether_trash` 已透過 `backup_rules.xml` 與 `data_extraction_rules.xml` 排除於自動雲端備份之外。
-- **僅透過 GitHub 發布**：Google Play 對 `MANAGE_EXTERNAL_STORAGE` 審核極為嚴格，本專案目前僅透過 GitHub Releases 發布，不上架 Google Play。
+- **`INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`**：僅用於檢查／下載 GitHub Releases 官方更新，以及使用者手動啟動的區網傳檔伺服器（停用明文 HTTP 對外請求 `usesCleartextTraffic="false"`）。
+- **`REQUEST_INSTALL_PACKAGES`、`REQUEST_DELETE_PACKAGES`、`QUERY_ALL_PACKAGES`**：用於 APK 檢視安裝（含分割／批次／更新）與已安裝 App 管理、APK 萃取。
+- **`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC`、`POST_NOTIFICATIONS`**：僅用於區網傳檔伺服器運行時的常駐通知與一鍵停止。
+- **`USE_BIOMETRIC`**：用於加密保險箱指紋／臉部辨識解鎖。
+- **排除雲端備份**：`aether_trash`（30 天回收區）與 `aether_vault`（加密保險箱）均已排除於自動雲端備份與裝置移轉之外。
+- **僅透過 GitHub 發布**：本專案宣告 `MANAGE_EXTERNAL_STORAGE` 與 `QUERY_ALL_PACKAGES`，僅透過 GitHub Releases 發布，不上架 Google Play。
 
 > **已知 Android 系統限制**
-> - **Android 11+ `Android/data/<package>` 與 `Android/obb/<package>`**：即使已開啟「所有檔案存取」，系統仍限制直接讀寫其他 App 的上述目錄。進入受限目錄時，AetherFiles 會明確顯示限制提示並提供「用 SAF 授權此資料夾」入口，絕不以空白資料夾誤導；部分 Android 13+ 裝置系統可能仍會阻擋 SAF 授權。
-> - **App 私有目錄 `/data/data/<package>`**：需要 Root 權限，本版本不支援 Root 模式。
+> - **Shizuku 非 Root**：Shizuku 僅具備 shell（`uid 2000`）權限，可讀取 `Android/data`、`Android/obb`，但多數其他 App 的私有目錄 `/data/data/<package>` 仍需 Root 模式。
+> - **RAR 專有格式**：因 unrar 授權與開源條款限制，RAR 不內建瀏覽與解壓，請改用外部 App 開啟。
+> - **遺失保險箱 PIN**：金鑰儲存於本機 Android Keystore 且無雲端備份，忘記 PIN 碼將無法復原檔案。
 
 ## 📥 下載與安裝
 
 前往 **[GitHub Releases 最新版本頁面](https://github.com/hankyleisplay/AetherFiles/releases/latest)** 下載：
 
-- `AetherFiles-v0.1.2-release.apk`（支援 Android 10 / API 29 以上）
+- `AetherFiles-v0.1.3-release.apk`（支援 Android 10 / API 29 以上）
 - `SHA256SUMS.txt`（完整性校驗碼）
 
 安裝前可於終端機驗證校驗碼：
@@ -89,19 +94,11 @@ AetherFiles 延續 Aether 系列的一貫原則：**本機優先、無廣告、�
 sha256sum -c SHA256SUMS.txt
 ```
 
-> - 首次透過 APK 安裝時，請在系統提示中允許「安裝未知應用程式」。
-> - v0.1.2 沿用 v0.1.1 同一張簽章憑證，可直接覆蓋升級，原有設定與回收區資料均會保留。
-
-## 🗺 規劃中功能（v0.2+）
-
-- 重複檔案偵測、空資料夾清理
-- 收藏／書籤資料夾
-- 區域網路傳檔（SMB / WebDAV）、LAN 同步
-- 桌面小工具
+> - 沿用 v0.1.1 / v0.1.2 同一張簽章憑證（SHA-256：`656d44f0f6af72391b44dd34c17b668e23b69eabd0e08b802564f98ea88f0967`），可直接覆蓋升級。
 
 ## 🛠 本機開發與測試
 
-- **技術棧**：Kotlin 2.2 + Jetpack Compose（Material 3）+ DataStore + Coil + Coroutines
+- **技術棧**：Kotlin 2.2 + Jetpack Compose（Material 3）+ Media3 ExoPlayer + Coil (+ GIF) + Shizuku API + Apache Commons Compress / XZ / Zip4j + Biometric + ZXing + DataStore + Coroutines
 - **需求環境**：JDK 21、Android SDK 36、Build-Tools 35.0.0
 
 ```bash
@@ -114,10 +111,6 @@ sha256sum -c SHA256SUMS.txt
 # 建置 Debug 與 R8 最佳化 Release APK
 ./gradlew :app:assembleDebug :app:assembleRelease
 ```
-
-### 發布規則
-
-每次發布皆須於 `docs/releases/vX.Y.Z.md` 撰寫完整繁體中文 Release Notes（包含新功能／修復／改進／下載與更新／已知問題，`Full Changelog` 僅置於最後一行）。GitHub Actions CI 會在打包與發布前強制檢查該檔案，缺檔或空檔即中止發布。
 
 ## ✨ Aether 系列
 

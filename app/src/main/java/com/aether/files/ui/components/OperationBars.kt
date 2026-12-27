@@ -2,12 +2,14 @@ package com.aether.files.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -17,7 +19,10 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,11 +95,17 @@ fun PasteClipboardBanner(
 fun MultiSelectActionBar(
     selectedCount: Int,
     canRename: Boolean,
+    canBatchRename: Boolean = false,
+    hasApkSelection: Boolean = false,
     canMutate: Boolean,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onCompress: () -> Unit,
     onRename: () -> Unit,
+    onBatchRename: () -> Unit = {},
+    onShare: () -> Unit = {},
+    onBatchInstallApk: () -> Unit = {},
+    onMoveToVault: () -> Unit = {},
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -107,8 +118,9 @@ fun MultiSelectActionBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ActionBarButton(Icons.Rounded.ContentCopy, "複製", onCopy, enabled = selectedCount > 0)
@@ -118,6 +130,21 @@ fun MultiSelectActionBar(
             ActionBarButton(Icons.Rounded.FolderZip, "壓縮", onCompress, enabled = selectedCount > 0)
             if (canMutate && canRename) {
                 ActionBarButton(Icons.Rounded.DriveFileRenameOutline, "更名", onRename, enabled = true)
+            } else if (canMutate && canBatchRename) {
+                ActionBarButton(Icons.Rounded.DriveFileRenameOutline, "批次名", onBatchRename, enabled = true)
+            }
+            ActionBarButton(Icons.Rounded.Share, "分享", onShare, enabled = selectedCount > 0)
+            if (canMutate) {
+                ActionBarButton(Icons.Rounded.Lock, "保險箱", onMoveToVault, enabled = selectedCount > 0)
+            }
+            if (hasApkSelection) {
+                ActionBarButton(
+                    icon = Icons.Rounded.InstallMobile,
+                    label = "批次裝",
+                    onClick = onBatchInstallApk,
+                    enabled = true,
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
             if (canMutate) {
                 ActionBarButton(

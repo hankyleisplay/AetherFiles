@@ -192,4 +192,9 @@ class AetherFilesScreenshotTest {
     fun capture_trash_dark() {
         renderAndCapture(sampleState(AppTab.TRASH, ThemeMode.DARK, hasAllFilesAccess = true), "src/test/screenshots/trash_dark.png")
     }
+
+    @Test
+    fun capture_tools_dark() {
+        renderAndCapture(sampleState(AppTab.TOOLS, ThemeMode.DARK, hasAllFilesAccess = true), "src/test/screenshots/tools_dark.png")
+    }
 }

@@ -7,7 +7,12 @@ enum class OperationType(val titleZh: String) {
     RESTORE("正在還原"),
     PERMANENT_DELETE("正在永久刪除"),
     ZIP_COMPRESS("正在壓縮 ZIP"),
-    ZIP_EXTRACT("正在解壓縮 ZIP")
+    ZIP_EXTRACT("正在解壓縮 ZIP"),
+    ARCHIVE_EXTRACT("正在解壓縮封存檔"),
+    BATCH_RENAME("正在批次重新命名"),
+    VAULT_IMPORT("正在加密移入保險箱"),
+    VAULT_EXPORT("正在解密匯出保險箱"),
+    APK_EXTRACT("正在萃取 APK")
 }
 
 data class OperationProgress(

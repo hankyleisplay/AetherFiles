@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import com.aether.files.archive.ArchiveEngine
 import com.aether.files.model.DirectoryRestriction
 import com.aether.files.model.FileCategory
 import com.aether.files.model.FileItem
@@ -16,8 +17,14 @@ import com.aether.files.model.OperationType
 import com.aether.files.model.StorageRoot
 import com.aether.files.model.StorageSource
 import com.aether.files.model.TrashEntry
+import com.aether.files.privileged.PrivilegeMode
+import com.aether.files.privileged.PrivilegedFileSystem
+import com.aether.files.util.ConflictAction
+import com.aether.files.util.ConflictDecision
+import com.aether.files.util.ConflictResolver
 import com.aether.files.util.FileClassifier
 import com.aether.files.util.PathUtils
+import com.aether.files.util.TextEncodingUtils
 import com.aether.files.util.ZipEngine
 import com.aether.files.util.ZipEntryInfo
 import com.aether.files.util.ZipInputEntry
@@ -31,23 +38,29 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.charset.Charset
 
 data class TextPreviewContent(
     val text: String,
     val isTruncated: Boolean,
     val totalSizeBytes: Long,
-    val lineCount: Int
+    val lineCount: Int,
+    val charsetName: String = "UTF-8",
+    val charset: Charset = Charsets.UTF_8,
+    val hasBom: Boolean = false
 )
 
 data class DirectoryListResult(
     val items: List<FileItem>,
     val restriction: DirectoryRestriction? = null,
-    val isUnreadable: Boolean = false
+    val isUnreadable: Boolean = false,
+    val errorMessage: String? = null
 )
 
 open class FileRepository(
     private val context: Context,
-    val trashRepository: TrashRepository = TrashRepository(resolveDefaultTrashDir(context))
+    val trashRepository: TrashRepository = TrashRepository(resolveDefaultTrashDir(context)),
+    var privilegedFileSystem: PrivilegedFileSystem? = null
 ) {
     private val bufferSize = 64 * 1024
 
@@ -93,7 +106,51 @@ open class FileRepository(
                 items = listSafDirectory(Uri.parse(parentUri), parentDisplayPath)
             )
             StorageSource.MEDIA_STORE -> DirectoryListResult(items = emptyList())
+            StorageSource.SHIZUKU, StorageSource.ROOT -> listPrivilegedDirectoryDetailed(
+                parentUri = parentUri,
+                source = source,
+                includeHidden = true
+            )
         }
+    }
+
+    open suspend fun listDirectoryDetailed(
+        parentUri: String,
+        source: StorageSource,
+        parentDisplayPath: String,
+        includeHidden: Boolean
+    ): DirectoryListResult {
+        return if (source == StorageSource.SHIZUKU || source == StorageSource.ROOT) {
+            withContext(Dispatchers.IO) {
+                listPrivilegedDirectoryDetailed(parentUri, source, includeHidden)
+            }
+        } else {
+            listDirectoryDetailed(parentUri, source, parentDisplayPath)
+        }
+    }
+
+    private suspend fun listPrivilegedDirectoryDetailed(
+        parentUri: String,
+        source: StorageSource,
+        includeHidden: Boolean
+    ): DirectoryListResult {
+        val pfs = privilegedFileSystem
+            ?: return DirectoryListResult(
+                items = emptyList(),
+                isUnreadable = true,
+                errorMessage = "特權檔案系統尚未初始化"
+            )
+        val mode = if (source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+        return pfs.listDirectory(parentUri, mode, includeHidden).fold(
+            onSuccess = { DirectoryListResult(items = it) },
+            onFailure = { err ->
+                DirectoryListResult(
+                    items = emptyList(),
+                    isUnreadable = true,
+                    errorMessage = err.message ?: "無權限讀取此目錄"
+                )
+            }
+        )
     }
 
     open suspend fun listDirectory(
@@ -254,7 +311,103 @@ open class FileRepository(
                         source = StorageSource.SAF_DOCUMENT
                     )
                 }
+                StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                    val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
+                    val mode = if (source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                    pfs.createDirectory(parentUri, trimmed, mode).getOrThrow()
+                    val fullPath = if (parentUri == "/") "/$trimmed" else "$parentUri/$trimmed"
+                    FileItem(
+                        id = "${source.name}:$fullPath",
+                        name = trimmed,
+                        uri = fullPath,
+                        parentUri = parentUri,
+                        displayPath = fullPath,
+                        isDirectory = true,
+                        sizeBytes = 0L,
+                        lastModifiedMillis = System.currentTimeMillis(),
+                        mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
+                        category = FileCategory.OTHER,
+                        source = source
+                    )
+                }
                 StorageSource.MEDIA_STORE -> throw UnsupportedOperationException("無法在分類檢視中新增資料夾")
+            }
+        }
+    }
+
+    open suspend fun createFile(
+        parentUri: String,
+        source: StorageSource,
+        fileName: String
+    ): Result<FileItem> = withContext(Dispatchers.IO) {
+        val trimmed = fileName.trim()
+        val error = PathUtils.validateFileName(trimmed)
+        if (error != null) return@withContext Result.failure(IllegalArgumentException(error))
+
+        runCatching {
+            when (source) {
+                StorageSource.LOCAL_FILE -> {
+                    val parent = File(parentUri)
+                    val target = File(parent, trimmed)
+                    if (target.exists()) throw IllegalStateException("檔案「$trimmed」已存在")
+                    if (!target.createNewFile()) throw IllegalStateException("無法建立檔案「$trimmed」")
+                    val mime = FileClassifier.mimeTypeFor(trimmed)
+                    FileItem(
+                        id = "local:${target.absolutePath}",
+                        name = target.name,
+                        uri = target.absolutePath,
+                        parentUri = parent.absolutePath,
+                        displayPath = target.name,
+                        isDirectory = false,
+                        sizeBytes = 0L,
+                        lastModifiedMillis = target.lastModified(),
+                        mimeType = mime,
+                        category = FileClassifier.classify(target.name, mime, false),
+                        source = StorageSource.LOCAL_FILE
+                    )
+                }
+                StorageSource.SAF_DOCUMENT -> {
+                    val parentDoc = toDocumentFile(Uri.parse(parentUri))
+                        ?: throw IllegalStateException("無法存取目標資料夾")
+                    if (parentDoc.findFile(trimmed) != null) throw IllegalStateException("檔案「$trimmed」已存在")
+                    val mime = FileClassifier.mimeTypeFor(trimmed)
+                    val created = parentDoc.createFile(mime, trimmed)
+                        ?: throw IllegalStateException("無法在授權資料夾建立「$trimmed」")
+                    FileItem(
+                        id = "saf:${created.uri}",
+                        name = created.name ?: trimmed,
+                        uri = created.uri.toString(),
+                        parentUri = parentUri,
+                        displayPath = created.name ?: trimmed,
+                        isDirectory = false,
+                        sizeBytes = 0L,
+                        lastModifiedMillis = created.lastModified(),
+                        mimeType = mime,
+                        category = FileClassifier.classify(trimmed, mime, false),
+                        source = StorageSource.SAF_DOCUMENT
+                    )
+                }
+                StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                    val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
+                    val mode = if (source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                    pfs.createFile(parentUri, trimmed, mode).getOrThrow()
+                    val fullPath = if (parentUri == "/") "/$trimmed" else "$parentUri/$trimmed"
+                    val mime = FileClassifier.mimeTypeFor(trimmed)
+                    FileItem(
+                        id = "${source.name}:$fullPath",
+                        name = trimmed,
+                        uri = fullPath,
+                        parentUri = parentUri,
+                        displayPath = fullPath,
+                        isDirectory = false,
+                        sizeBytes = 0L,
+                        lastModifiedMillis = System.currentTimeMillis(),
+                        mimeType = mime,
+                        category = FileClassifier.classify(trimmed, mime, false),
+                        source = source
+                    )
+                }
+                StorageSource.MEDIA_STORE -> throw UnsupportedOperationException("無法在分類檢視中新增檔案")
             }
         }
     }
@@ -291,6 +444,11 @@ open class FileRepository(
                             throw IllegalStateException("系統拒絕重新命名此項目")
                         }
                     }
+                    StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                        val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
+                        val mode = if (item.source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                        pfs.rename(item.uri, trimmed, mode).getOrThrow()
+                    }
                     StorageSource.MEDIA_STORE -> {
                         throw UnsupportedOperationException("請先在「瀏覽」頁面授權資料夾後再重新命名")
                     }
@@ -304,6 +462,22 @@ open class FileRepository(
         destSource: StorageSource,
         isMove: Boolean,
         onProgress: (OperationProgress) -> Unit
+    ): Result<Int> = copyOrMoveItemsWithConflictPolicy(
+        items = items,
+        destParentUri = destParentUri,
+        destSource = destSource,
+        isMove = isMove,
+        onProgress = onProgress,
+        onConflict = { ConflictDecision(ConflictAction.KEEP_BOTH, applyToAll = true) }
+    )
+
+    open suspend fun copyOrMoveItemsWithConflictPolicy(
+        items: List<FileItem>,
+        destParentUri: String,
+        destSource: StorageSource,
+        isMove: Boolean,
+        onProgress: (OperationProgress) -> Unit,
+        onConflict: suspend (itemName: String) -> ConflictDecision
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (destSource == StorageSource.MEDIA_STORE) {
             return@withContext Result.failure(UnsupportedOperationException("不支援貼上至分類檢視"))
@@ -312,6 +486,7 @@ open class FileRepository(
         val opType = if (isMove) OperationType.MOVE else OperationType.COPY
         val total = items.size
         var completed = 0
+        var applyAllAction: ConflictAction? = null
 
         runCatching {
             val existingNames = listDirectory(destParentUri, destSource, "")
@@ -320,8 +495,8 @@ open class FileRepository(
 
             for (item in items) {
                 currentCoroutineContext().ensureActive()
-                if (item.source == StorageSource.LOCAL_FILE &&
-                    destSource == StorageSource.LOCAL_FILE &&
+                if ((item.source == StorageSource.LOCAL_FILE || item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT) &&
+                    destSource == item.source &&
                     item.isDirectory &&
                     PathUtils.isSameOrDescendantPath(item.uri, destParentUri)
                 ) {
@@ -337,13 +512,66 @@ open class FileRepository(
                     )
                 )
 
-                val targetName = PathUtils.resolveConflictName(item.name, existingNames, item.isDirectory)
+                val hasConflict = existingNames.any { it.equals(item.name, ignoreCase = true) }
+                val targetName = if (hasConflict) {
+                    val chosenAction = applyAllAction ?: run {
+                        val decision = onConflict(item.name)
+                        if (decision.applyToAll) applyAllAction = decision.action
+                        decision.action
+                    }
+                    ConflictResolver.resolveTargetName(item.name, existingNames, chosenAction)
+                } else {
+                    item.name
+                }
+
+                if (targetName == null) {
+                    completed++
+                    onProgress(OperationProgress(opType, item.name, completed, total))
+                    continue
+                }
+
+                val isOverwrite = hasConflict && targetName.equals(item.name, ignoreCase = true)
                 existingNames.add(targetName)
 
                 when {
+                    item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT ||
+                        destSource == StorageSource.SHIZUKU || destSource == StorageSource.ROOT -> {
+                        val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
+                        val mode = if (item.source == StorageSource.ROOT || destSource == StorageSource.ROOT) {
+                            PrivilegeMode.ROOT
+                        } else {
+                            PrivilegeMode.SHIZUKU
+                        }
+                        val targetPath = if (destParentUri == "/") "/$targetName" else "$destParentUri/$targetName"
+                        if (item.source == destSource) {
+                            if (isOverwrite) {
+                                runCatching { pfs.delete(targetPath, mode) }
+                            }
+                            if (isMove) pfs.moveExact(item.uri, targetPath, mode).getOrThrow()
+                            else pfs.copyExact(item.uri, targetPath, mode).getOrThrow()
+                        } else if (destSource == StorageSource.LOCAL_FILE) {
+                            val dest = File(destParentUri, targetName)
+                            if (isOverwrite && dest.exists()) {
+                                if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                            }
+                            pfs.copyOutToLocal(item.uri, dest, item.isDirectory, mode).getOrThrow()
+                            if (isMove) pfs.delete(item.uri, mode).getOrThrow()
+                        } else if (item.source == StorageSource.LOCAL_FILE) {
+                            if (isOverwrite) {
+                                runCatching { pfs.delete(targetPath, mode) }
+                            }
+                            pfs.copyFromLocalTemp(File(item.uri), targetPath, mode).getOrThrow()
+                            if (isMove) deleteSourceItem(item)
+                        } else {
+                            throw UnsupportedOperationException("不支援跨 SAF 與特權目錄直接貼上，請先複製至內部儲存")
+                        }
+                    }
                     item.source == StorageSource.LOCAL_FILE && destSource == StorageSource.LOCAL_FILE -> {
                         val src = File(item.uri)
                         val dest = File(destParentUri, targetName)
+                        if (isOverwrite && dest.exists()) {
+                            if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                        }
                         if (isMove && src.renameTo(dest)) {
                             // Fast atomic move
                         } else {
@@ -362,6 +590,9 @@ open class FileRepository(
                     }
                     destSource == StorageSource.LOCAL_FILE -> {
                         val dest = File(destParentUri, targetName)
+                        if (isOverwrite && dest.exists()) {
+                            if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                        }
                         try {
                             copySafOrUriToLocal(item, dest)
                             if (isMove) deleteSourceItem(item)
@@ -375,6 +606,9 @@ open class FileRepository(
                     destSource == StorageSource.SAF_DOCUMENT -> {
                         val destDoc = toDocumentFile(Uri.parse(destParentUri))
                             ?: throw IllegalStateException("無法存取目標授權資料夾")
+                        if (isOverwrite) {
+                            destDoc.findFile(targetName)?.delete()
+                        }
                         copyItemToSaf(item, destDoc, targetName)
                         if (isMove) deleteSourceItem(item)
                     }
@@ -439,6 +673,9 @@ open class FileRepository(
                             deleteOriginal = { doc.delete() }
                         )
                     }
+                    StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                        throw UnsupportedOperationException("特權目錄檔案請使用「直接永久刪除（需二次確認）」")
+                    }
                     StorageSource.MEDIA_STORE -> {
                         throw UnsupportedOperationException("請至「瀏覽」頁面透過 SAF 授權資料夾後刪除，以啟用 30 天回收區保護")
                     }
@@ -452,6 +689,26 @@ open class FileRepository(
                         totalItems = total
                     )
                 )
+            }
+            completed
+        }
+    }
+
+    open suspend fun deletePrivilegedItems(
+        items: List<FileItem>,
+        onProgress: (OperationProgress) -> Unit
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val pfs = privilegedFileSystem ?: return@withContext Result.failure(IllegalStateException("特權檔案系統尚未初始化"))
+        val total = items.size
+        var completed = 0
+        runCatching {
+            for (item in items) {
+                currentCoroutineContext().ensureActive()
+                onProgress(OperationProgress(OperationType.PERMANENT_DELETE, item.name, completed, total))
+                val mode = if (item.source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                pfs.delete(item.uri, mode).getOrThrow()
+                completed++
+                onProgress(OperationProgress(OperationType.PERMANENT_DELETE, item.name, completed, total))
             }
             completed
         }
@@ -532,6 +789,15 @@ open class FileRepository(
         destSource: StorageSource,
         zipName: String,
         onProgress: (OperationProgress) -> Unit
+    ): Result<Unit> = compressToZipWithPassword(items, destParentUri, destSource, zipName, null, onProgress)
+
+    open suspend fun compressToZipWithPassword(
+        items: List<FileItem>,
+        destParentUri: String,
+        destSource: StorageSource,
+        zipName: String,
+        password: String?,
+        onProgress: (OperationProgress) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val rawName = zipName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
         val validationError = PathUtils.validateFileName(rawName)
@@ -539,6 +805,63 @@ open class FileRepository(
             return@withContext Result.failure(IllegalArgumentException(validationError))
         }
         runCatching {
+            if (!password.isNullOrEmpty() &&
+                destSource == StorageSource.LOCAL_FILE &&
+                items.all { it.source == StorageSource.LOCAL_FILE }
+            ) {
+                val parent = File(destParentUri).apply { mkdirs() }
+                val existing = parent.list().orEmpty().toSet()
+                val finalName = PathUtils.resolveConflictName(rawName, existing, isDirectory = false)
+                val outFile = File(parent, finalName)
+                ArchiveEngine.compressToZip(
+                    sources = items.map { File(it.uri) },
+                    destZip = outFile,
+                    password = password
+                ) { name, done, total ->
+                    onProgress(OperationProgress(OperationType.ZIP_COMPRESS, name, done, total))
+                }
+                return@runCatching Unit
+            }
+
+            if (!password.isNullOrEmpty()) {
+                val tempDir = File(context.cacheDir, "zip_pwd_${System.currentTimeMillis()}").apply { mkdirs() }
+                try {
+                    val localSources = items.mapIndexed { idx, item ->
+                        val local = File(tempDir, "${idx}_${item.name}")
+                        copySafOrUriToLocal(item, local)
+                        local
+                    }
+                    val tempZip = File(tempDir, rawName)
+                    ArchiveEngine.compressToZip(localSources, tempZip, password) { name, done, total ->
+                        onProgress(OperationProgress(OperationType.ZIP_COMPRESS, name, done, total))
+                    }
+                    when (destSource) {
+                        StorageSource.LOCAL_FILE -> {
+                            val parent = File(destParentUri).apply { mkdirs() }
+                            val finalName = PathUtils.resolveConflictName(rawName, parent.list().orEmpty().toSet(), false)
+                            tempZip.copyTo(File(parent, finalName), overwrite = true)
+                        }
+                        StorageSource.SAF_DOCUMENT -> {
+                            val parentDoc = toDocumentFile(Uri.parse(destParentUri))
+                                ?: throw IllegalStateException("無法寫入目標資料夾")
+                            val existing = parentDoc.listFiles().mapNotNull { it.name }.toSet()
+                            val finalName = PathUtils.resolveConflictName(rawName, existing, false)
+                            val outDoc = parentDoc.createFile("application/zip", finalName)
+                                ?: throw IllegalStateException("無法建立加密 ZIP 檔案")
+                            FileInputStream(tempZip).use { input ->
+                                context.contentResolver.openOutputStream(outDoc.uri)?.use { out ->
+                                    copyStreamCancellable(input, out)
+                                } ?: throw IllegalStateException("無法開啟寫入串流")
+                            }
+                        }
+                        else -> throw UnsupportedOperationException("此位置不支援建立加密壓縮檔")
+                    }
+                    return@runCatching Unit
+                } finally {
+                    runCatching { tempDir.deleteRecursively() }
+                }
+            }
+
             val zipEntries = mutableListOf<ZipInputEntry>()
             for (item in items) {
                 currentCoroutineContext().ensureActive()
@@ -597,7 +920,8 @@ open class FileRepository(
                         throw t
                     }
                 }
-                StorageSource.MEDIA_STORE -> throw UnsupportedOperationException("無法在此檢視建立壓縮檔")
+                StorageSource.SHIZUKU, StorageSource.ROOT, StorageSource.MEDIA_STORE ->
+                    throw UnsupportedOperationException("無法在此檢視建立壓縮檔，請先切換至一般資料夾")
             }
             Unit
         }
@@ -689,7 +1013,7 @@ open class FileRepository(
                         throw t
                     }
                 }
-                StorageSource.MEDIA_STORE -> {
+                StorageSource.SHIZUKU, StorageSource.ROOT, StorageSource.MEDIA_STORE -> {
                     val fallbackDir = resolveFallbackOutputDir("已解壓縮")
                     extractZip(item, fallbackDir.absolutePath, StorageSource.LOCAL_FILE, cleanName, onProgress)
                         .getOrThrow()
@@ -720,15 +1044,173 @@ open class FileRepository(
                     out.write(buffer, 0, read)
                 }
             } ?: throw IllegalStateException("無法讀取檔案內容")
-            val text = out.toString(Charsets.UTF_8.name())
-            val lines = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+            val decoded = TextEncodingUtils.decode(out.toByteArray())
+            val lines = if (decoded.content.isEmpty()) 0 else decoded.content.count { it == '\n' } + 1
             TextPreviewContent(
-                text = text,
+                text = decoded.content,
                 isTruncated = isTruncated,
                 totalSizeBytes = item.sizeBytes,
-                lineCount = lines
+                lineCount = lines,
+                charsetName = decoded.charsetName,
+                charset = decoded.charset,
+                hasBom = decoded.hasBom
             )
         }
+    }
+
+    open suspend fun writeTextFile(
+        item: FileItem,
+        content: String,
+        charset: Charset = Charsets.UTF_8,
+        includeBom: Boolean = false,
+        autoBackup: Boolean = true
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = TextEncodingUtils.encode(content, charset, includeBom)
+            when (item.source) {
+                StorageSource.LOCAL_FILE -> {
+                    val file = File(item.uri)
+                    if (autoBackup && file.exists()) {
+                        val bakFile = File(file.parentFile, "${file.name}.bak")
+                        runCatching { file.copyTo(bakFile, overwrite = true) }
+                    }
+                    val tmp = File(file.parentFile, "${file.name}.aethertmp")
+                    tmp.writeBytes(encoded)
+                    if (!tmp.renameTo(file)) {
+                        file.writeBytes(encoded)
+                        tmp.delete()
+                    }
+                }
+                StorageSource.SAF_DOCUMENT -> {
+                    val uri = Uri.parse(item.uri)
+                    if (autoBackup) {
+                        runCatching {
+                            val parentDoc = toDocumentFile(Uri.parse(item.parentUri))
+                            if (parentDoc != null) {
+                                val bakName = "${item.name}.bak"
+                                parentDoc.findFile(bakName)?.delete()
+                                val bakDoc = parentDoc.createFile("application/octet-stream", bakName)
+                                if (bakDoc != null) {
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        context.contentResolver.openOutputStream(bakDoc.uri)?.use { out ->
+                                            input.copyTo(out)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(encoded)
+                    } ?: throw IllegalStateException("無法寫入 SAF 檔案")
+                }
+                StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                    val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
+                    val mode = if (item.source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                    val tempFile = File(context.cacheDir, "edit_${System.currentTimeMillis()}_${item.name}")
+                    try {
+                        if (autoBackup) {
+                            runCatching { pfs.copyExact(item.uri, "${item.uri}.bak", mode) }
+                        }
+                        tempFile.writeBytes(encoded)
+                        pfs.copyFromLocalTemp(tempFile, item.uri, mode).getOrThrow()
+                    } finally {
+                        runCatching { tempFile.delete() }
+                    }
+                }
+                StorageSource.MEDIA_STORE -> {
+                    throw UnsupportedOperationException("請先切換至「瀏覽」開啟檔案以支援存檔編輯")
+                }
+            }
+            Unit
+        }
+    }
+
+    open suspend fun materializeToLocalFile(item: FileItem, cacheSubDir: String = "viewer_tmp"): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (item.source == StorageSource.LOCAL_FILE) {
+                    val direct = File(item.uri)
+                    if (direct.exists()) return@runCatching direct
+                }
+                val dir = File(context.cacheDir, cacheSubDir).apply { mkdirs() }
+                val safeName = item.name.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                val dest = File(dir, "${item.id.hashCode().toUInt()}_$safeName")
+                if (item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT) {
+                    val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
+                    val mode = if (item.source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                    return@runCatching pfs.copyToLocalTemp(item.uri, dest, mode).getOrThrow()
+                }
+                openInputStream(item)?.use { input ->
+                    FileOutputStream(dest).use { output ->
+                        copyStreamCancellable(input, output)
+                    }
+                } ?: throw IllegalStateException("無法讀取檔案：${item.name}")
+                dest
+            }
+        }
+
+    open suspend fun recursiveSearch(
+        rootUri: String,
+        source: StorageSource,
+        displayPath: String,
+        query: String,
+        categoryFilter: FileCategory? = null,
+        minSizeBytes: Long = 0L,
+        modifiedAfterMillis: Long = 0L,
+        includeHidden: Boolean = false,
+        maxResults: Int = 500
+    ): List<FileItem> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<FileItem>()
+        val trimmedQuery = query.trim()
+
+        fun matches(item: FileItem): Boolean {
+            if (!includeHidden && item.name.startsWith(".")) return false
+            if (trimmedQuery.isNotEmpty() && !item.name.contains(trimmedQuery, ignoreCase = true)) return false
+            if (categoryFilter != null && (item.isDirectory || item.category != categoryFilter)) return false
+            if (minSizeBytes > 0L && (item.isDirectory || item.sizeBytes < minSizeBytes)) return false
+            if (modifiedAfterMillis > 0L && item.lastModifiedMillis < modifiedAfterMillis) return false
+            return true
+        }
+
+        when (source) {
+            StorageSource.LOCAL_FILE -> {
+                scanLocalRecursive(
+                    dir = File(rootUri),
+                    displayPath = displayPath,
+                    depth = 0,
+                    maxDepth = 8,
+                    includeHidden = includeHidden,
+                    shouldContinue = { results.size < maxResults },
+                    onFile = { item ->
+                        if (matches(item)) results.add(item)
+                        results.size < maxResults
+                    }
+                )
+            }
+            StorageSource.SAF_DOCUMENT -> {
+                scanSafRecursive(
+                    uri = Uri.parse(rootUri),
+                    displayPath = displayPath,
+                    depth = 0,
+                    maxDepth = 4,
+                    includeHidden = includeHidden,
+                    shouldContinue = { results.size < maxResults },
+                    onFile = { item ->
+                        if (matches(item)) results.add(item)
+                        results.size < maxResults
+                    }
+                )
+            }
+            StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                val pfs = privilegedFileSystem ?: return@withContext emptyList()
+                val mode = if (source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+                val items = pfs.listDirectory(rootUri, mode, includeHidden).getOrDefault(emptyList())
+                items.filter(::matches).take(maxResults).forEach { results.add(it) }
+            }
+            StorageSource.MEDIA_STORE -> Unit
+        }
+        results
     }
 
     open suspend fun scanAllCategories(
@@ -791,17 +1273,13 @@ open class FileRepository(
         merged
     }
 
-    open fun openWithSystemApp(item: FileItem): Boolean {
+    open fun openWithSystemApp(item: FileItem): Boolean = openWithSystemApp(item, null)
+
+    open fun openWithSystemApp(item: FileItem, mimeOverride: String?): Boolean {
         return runCatching {
-            val contentUri = when (item.source) {
-                StorageSource.LOCAL_FILE -> FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    File(item.uri)
-                )
-                StorageSource.SAF_DOCUMENT, StorageSource.MEDIA_STORE -> Uri.parse(item.uri)
-            }
-            val mime = item.mimeType.ifBlank { FileClassifier.mimeTypeFor(item.name) }
+            val contentUri = toShareableUri(item) ?: return false
+            val mime = mimeOverride?.takeIf { it.isNotBlank() }
+                ?: item.mimeType.ifBlank { FileClassifier.mimeTypeFor(item.name) }
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(contentUri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -815,10 +1293,61 @@ open class FileRepository(
         }.getOrDefault(false)
     }
 
+    open fun shareItems(items: List<FileItem>): Boolean {
+        if (items.isEmpty()) return false
+        return runCatching {
+            val uris = ArrayList(items.filter { !it.isDirectory }.mapNotNull { toShareableUri(it) })
+            if (uris.isEmpty()) return false
+            val intent = if (uris.size == 1) {
+                val single = items.first { !it.isDirectory }
+                Intent(Intent.ACTION_SEND).apply {
+                    type = single.mimeType.ifBlank { FileClassifier.mimeTypeFor(single.name) }
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "*/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                }
+            }.apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(intent, "分享檔案").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun toShareableUri(item: FileItem): Uri? = runCatching {
+        when (item.source) {
+            StorageSource.LOCAL_FILE -> FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                File(item.uri)
+            )
+            StorageSource.SAF_DOCUMENT, StorageSource.MEDIA_STORE -> Uri.parse(item.uri)
+            StorageSource.SHIZUKU, StorageSource.ROOT -> {
+                val direct = File(item.uri)
+                if (direct.exists() && direct.canRead()) {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", direct)
+                } else {
+                    null
+                }
+            }
+        }
+    }.getOrNull()
+
     private fun openInputStream(item: FileItem): InputStream? = when (item.source) {
         StorageSource.LOCAL_FILE -> FileInputStream(File(item.uri))
         StorageSource.SAF_DOCUMENT, StorageSource.MEDIA_STORE ->
             context.contentResolver.openInputStream(Uri.parse(item.uri))
+        StorageSource.SHIZUKU, StorageSource.ROOT -> {
+            val direct = File(item.uri)
+            if (direct.exists() && direct.canRead()) FileInputStream(direct) else null
+        }
     }
 
     private fun toDocumentFile(uri: Uri): DocumentFile? {
@@ -836,7 +1365,7 @@ open class FileRepository(
             if (f.isDirectory) f.deleteRecursively() else f.delete()
         }
         StorageSource.SAF_DOCUMENT -> toDocumentFile(Uri.parse(item.uri))?.delete() ?: false
-        StorageSource.MEDIA_STORE -> false
+        StorageSource.SHIZUKU, StorageSource.ROOT, StorageSource.MEDIA_STORE -> false
     }
 
     private suspend fun copyLocalRecursively(src: File, dest: File) {

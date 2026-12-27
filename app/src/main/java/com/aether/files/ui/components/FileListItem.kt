@@ -128,12 +128,18 @@ fun FileListRow(
     onExtract: () -> Unit,
     onDetails: () -> Unit,
     onDelete: () -> Unit,
+    onShare: (() -> Unit)? = null,
+    onMoveToVault: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val extended = AetherTheme.colors
     val canMutate = item.source != StorageSource.MEDIA_STORE
-    val isZip = !item.isDirectory && FileClassifier.isZipArchive(item.name, item.mimeType)
+    val isArchive = !item.isDirectory && (
+        FileClassifier.isZipArchive(item.name, item.mimeType) ||
+            FileClassifier.isSupportedArchive(item.name, item.mimeType) ||
+            FileClassifier.isRarArchive(item.name, item.mimeType)
+    )
 
     val subtitle = buildString {
         if (showRelativePath) {
@@ -147,6 +153,10 @@ fun FileListRow(
             if (item.childCount != null) append("${item.childCount} 個項目") else append("資料夾")
         } else {
             append(FormatUtils.formatFileSize(item.sizeBytes))
+        }
+        item.permissions?.let {
+            append(" · ")
+            append(it)
         }
         if (item.lastModifiedMillis > 0L) {
             append(" · ")
@@ -223,10 +233,13 @@ fun FileListRow(
                     FileActionMenu(
                         expanded = menuExpanded,
                         isDirectory = item.isDirectory,
-                        isZip = isZip,
+                        isArchive = isArchive,
                         canMutate = canMutate,
+                        isPrivileged = item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT,
                         onDismiss = { menuExpanded = false },
                         onOpenSystem = onOpenSystem,
+                        onShare = onShare,
+                        onMoveToVault = onMoveToVault,
                         onRename = onRename,
                         onCopy = onCopy,
                         onMove = onMove,
@@ -257,13 +270,19 @@ fun FileGridCard(
     onExtract: () -> Unit,
     onDetails: () -> Unit,
     onDelete: () -> Unit,
+    onShare: (() -> Unit)? = null,
+    onMoveToVault: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val extended = AetherTheme.colors
     val tint = if (item.isDirectory) extended.folderTint else extended.colorFor(item.category)
     val canMutate = item.source != StorageSource.MEDIA_STORE
-    val isZip = !item.isDirectory && FileClassifier.isZipArchive(item.name, item.mimeType)
+    val isArchive = !item.isDirectory && (
+        FileClassifier.isZipArchive(item.name, item.mimeType) ||
+            FileClassifier.isSupportedArchive(item.name, item.mimeType) ||
+            FileClassifier.isRarArchive(item.name, item.mimeType)
+    )
     val isPreviewImage = !item.isDirectory && FileClassifier.isPreviewableImage(item.name, item.mimeType)
 
     Surface(
@@ -338,10 +357,13 @@ fun FileGridCard(
                         FileActionMenu(
                             expanded = menuExpanded,
                             isDirectory = item.isDirectory,
-                            isZip = isZip,
+                            isArchive = isArchive,
                             canMutate = canMutate,
+                            isPrivileged = item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT,
                             onDismiss = { menuExpanded = false },
                             onOpenSystem = onOpenSystem,
+                            onShare = onShare,
+                            onMoveToVault = onMoveToVault,
                             onRename = onRename,
                             onCopy = onCopy,
                             onMove = onMove,
@@ -382,10 +404,13 @@ fun FileGridCard(
 private fun FileActionMenu(
     expanded: Boolean,
     isDirectory: Boolean,
-    isZip: Boolean,
+    isArchive: Boolean,
     canMutate: Boolean,
+    isPrivileged: Boolean = false,
     onDismiss: () -> Unit,
     onOpenSystem: () -> Unit,
+    onShare: (() -> Unit)?,
+    onMoveToVault: (() -> Unit)?,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
@@ -400,10 +425,16 @@ private fun FileActionMenu(
                 text = { Text("以其他 App 開啟") },
                 onClick = { onDismiss(); onOpenSystem() }
             )
+            onShare?.let { share ->
+                DropdownMenuItem(
+                    text = { Text("分享") },
+                    onClick = { onDismiss(); share() }
+                )
+            }
         }
-        if (isZip) {
+        if (isArchive) {
             DropdownMenuItem(
-                text = { Text("檢視與解壓縮 ZIP") },
+                text = { Text("檢視與解壓縮封存檔") },
                 onClick = { onDismiss(); onExtract() }
             )
         }
@@ -421,12 +452,18 @@ private fun FileActionMenu(
                 onClick = { onDismiss(); onRename() }
             )
         }
+        if (!isDirectory && onMoveToVault != null && !isPrivileged) {
+            DropdownMenuItem(
+                text = { Text("加密移入保險箱") },
+                onClick = { onDismiss(); onMoveToVault() }
+            )
+        }
         DropdownMenuItem(
             text = { Text("壓縮為 ZIP") },
             onClick = { onDismiss(); onCompress() }
         )
         DropdownMenuItem(
-            text = { Text("詳細資訊") },
+            text = { Text("詳細資訊與雜湊") },
             onClick = { onDismiss(); onDetails() }
         )
         if (canMutate) {
@@ -434,7 +471,7 @@ private fun FileActionMenu(
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = "移至回收區",
+                        text = if (isPrivileged) "永久刪除（系統確認）" else "移至回收區",
                         color = MaterialTheme.colorScheme.error
                     )
                 },

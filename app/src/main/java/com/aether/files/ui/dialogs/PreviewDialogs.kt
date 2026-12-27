@@ -1,5 +1,6 @@
 package com.aether.files.ui.dialogs
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -52,7 +55,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
 import com.aether.files.model.FileItem
 import com.aether.files.model.StorageSource
@@ -64,11 +70,26 @@ import java.io.File
 @Composable
 fun ImagePreviewDialog(
     item: FileItem,
+    siblings: List<FileItem> = listOf(item),
     onDismiss: () -> Unit,
-    onOpenSystem: () -> Unit
+    onOpenSystem: (FileItem) -> Unit
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val pages = if (siblings.isEmpty()) listOf(item) else siblings
+    val initialPage = pages.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { pages.size })
+    val activeItem = pages.getOrElse(pagerState.currentPage) { item }
+    val context = LocalContext.current
+    val gifImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -79,46 +100,58 @@ fun ImagePreviewDialog(
                 .fillMaxSize()
                 .background(Color(0xFF04070E))
         ) {
-            val model: Any = if (item.source == StorageSource.LOCAL_FILE) File(item.uri) else item.uri
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(model)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = item.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.2f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { pageIdx ->
+                val pageItem = pages[pageIdx]
+                var scale by remember(pageItem.id) { mutableFloatStateOf(1f) }
+                var offset by remember(pageItem.id) { mutableStateOf(Offset.Zero) }
+                val model: Any = if (pageItem.source == StorageSource.LOCAL_FILE) File(pageItem.uri) else pageItem.uri
+
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(model)
+                        .crossfade(true)
+                        .build(),
+                    imageLoader = gifImageLoader,
+                    contentDescription = pageItem.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(pageItem.id) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.2f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(pageItem.id) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                if (zoom != 1f || scale > 1f) {
+                                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                                    scale = newScale
+                                    offset = if (newScale > 1f) {
+                                        Offset(offset.x + pan.x, offset.y + pan.y)
+                                    } else {
+                                        Offset.Zero
+                                    }
                                 }
                             }
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val newScale = (scale * zoom).coerceIn(1f, 5f)
-                            scale = newScale
-                            offset = if (newScale > 1f) {
-                                Offset(offset.x + pan.x, offset.y + pan.y)
-                            } else {
-                                Offset.Zero
-                            }
                         }
-                    }
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y
-                    )
-            )
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                )
+            }
 
             // Top overlay bar
             Surface(
@@ -142,19 +175,20 @@ fun ImagePreviewDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = item.name,
+                            text = activeItem.name,
                             style = MaterialTheme.typography.titleSmall,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val countLabel = if (pages.size > 1) "${pagerState.currentPage + 1}/${pages.size} · " else ""
                         Text(
-                            text = "${FormatUtils.formatFileSize(item.sizeBytes)} · ${FormatUtils.formatDateTime(item.lastModifiedMillis)}",
+                            text = "$countLabel${FormatUtils.formatFileSize(activeItem.sizeBytes)} · ${FormatUtils.formatDateTime(activeItem.lastModifiedMillis)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFCBD5E1)
                         )
                     }
-                    IconButton(onClick = onOpenSystem) {
+                    IconButton(onClick = { onOpenSystem(activeItem) }) {
                         Icon(
                             imageVector = Icons.Rounded.OpenInNew,
                             contentDescription = "以系統 App 開啟",

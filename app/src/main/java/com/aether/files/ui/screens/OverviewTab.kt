@@ -68,6 +68,10 @@ fun OverviewTab(
     onAuthorizeFolder: () -> Unit,
     onRequestMediaPermission: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenAnalyzer: () -> Unit = {},
+    onOpenBookmark: (com.aether.files.data.BookmarkItem) -> Unit = {},
+    onOpenRecent: (com.aether.files.data.RecentFileItem) -> Unit = {},
+    onClearRecents: () -> Unit = {},
     onDismissStartupWarning: () -> Unit = {},
     onOpenUpdateDialog: () -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
@@ -325,7 +329,7 @@ fun OverviewTab(
                         }
 
                         Text(
-                            text = "註：Android 11+ 系統仍限制其他 App 的 Android/data 與 Android/obb；/data/data 需 Root 權限（本版不支援）。檔案瀏覽完全本機執行、絕不上傳您的檔案。",
+                            text = "註：Android 11+ 系統仍限制其他 App 的 Android/data 與 Android/obb；可使用 Shizuku 或 Root 模式（需於設定頁開啟）瀏覽。檔案瀏覽完全本機執行、絕不上傳您的檔案。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -548,6 +552,119 @@ fun OverviewTab(
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Storage Analyzer Shortcut
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenAnalyzer),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, extended.cardBorder),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(extended.cyanSoftBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Storage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("儲存空間分析與重複清理", style = MaterialTheme.typography.titleSmall)
+                        Text("資料夾大小排行、大檔案與 SHA-256 重複偵測", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        // Bookmarks Section
+        if (state.bookmarks.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("收藏書籤", style = MaterialTheme.typography.titleMedium)
+                    state.bookmarks.forEach { bookmark ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenBookmark(bookmark) },
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, extended.cardBorder),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(bookmark.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(bookmark.displayPath, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent Files Section
+        if (state.recentFiles.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("最近開啟", style = MaterialTheme.typography.titleMedium)
+                        androidx.compose.material3.TextButton(onClick = onClearRecents) { Text("清除") }
+                    }
+                    state.recentFiles.take(5).forEach { recent ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenRecent(recent) },
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, extended.cardBorder),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(recent.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${FormatUtils.formatFileSize(recent.sizeBytes)} · ${FormatUtils.formatDateTime(recent.openedAtMillis)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }

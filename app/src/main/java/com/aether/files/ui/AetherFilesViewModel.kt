@@ -7,19 +7,38 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aether.files.BuildConfig
+import com.aether.files.analysis.StorageAnalyzer
+import com.aether.files.apk.ApkInspectionResult
+import com.aether.files.apk.ApkInspector
+import com.aether.files.apk.ApkInstallOutcome
+import com.aether.files.apk.ApkInstaller
+import com.aether.files.apk.BatchApkInstallItem
+import com.aether.files.apk.BatchInstallStatus
+import com.aether.files.apk.SplitPackageEntry
+import com.aether.files.apps.AppSortField
+import com.aether.files.apps.InstalledAppInfo
+import com.aether.files.apps.InstalledAppManager
+import com.aether.files.archive.ArchiveEngine
+import com.aether.files.archive.ArchiveFormat
+import com.aether.files.archive.ArchivePasswordRequiredException
+import com.aether.files.archive.UnsupportedProprietaryArchiveException
+import com.aether.files.data.BookmarkItem
+import com.aether.files.data.DirectoryListResult
 import com.aether.files.data.FileRepository
 import com.aether.files.data.LegacyDemoCleanup
 import com.aether.files.data.MediaStoreScanner
+import com.aether.files.data.RecentFileItem
 import com.aether.files.data.StorageStatsProvider
 import com.aether.files.data.StorageVolumeManager
-import com.aether.files.data.TextPreviewContent
 import com.aether.files.data.UserPreferences
 import com.aether.files.data.UserPreferencesRepository
+import com.aether.files.lan.LanServerConfig
+import com.aether.files.lan.LanServerService
 import com.aether.files.model.ClipboardState
-import com.aether.files.model.DirectoryRestriction
 import com.aether.files.model.FileCategory
 import com.aether.files.model.FileItem
 import com.aether.files.model.OperationProgress
+import com.aether.files.model.OperationType
 import com.aether.files.model.PathSegment
 import com.aether.files.model.SortConfig
 import com.aether.files.model.SortField
@@ -29,17 +48,30 @@ import com.aether.files.model.StorageSource
 import com.aether.files.model.StorageSummary
 import com.aether.files.model.TrashEntry
 import com.aether.files.model.ViewMode
+import com.aether.files.privileged.DangerousCommandDetector
+import com.aether.files.privileged.PrivilegeMode
+import com.aether.files.privileged.PrivilegedFileSystem
+import com.aether.files.privileged.PrivilegedShellManager
+import com.aether.files.privileged.RootStatus
+import com.aether.files.privileged.ShizukuStatus
 import com.aether.files.ui.theme.ThemeMode
 import com.aether.files.update.AppUpdater
 import com.aether.files.update.GitHubAppUpdater
 import com.aether.files.update.UpdateCheckResult
 import com.aether.files.update.UpdateDownloadProgress
 import com.aether.files.update.UpdateStatusFeedback
-import com.aether.files.update.UpdateUiState
+import com.aether.files.util.BatchRenameRule
+import com.aether.files.util.BatchRenamer
+import com.aether.files.util.ConflictAction
+import com.aether.files.util.ConflictDecision
 import com.aether.files.util.FileClassifier
 import com.aether.files.util.FileSorter
-import com.aether.files.util.ZipEntryInfo
+import com.aether.files.util.HashUtils
+import com.aether.files.util.TextEncodingUtils
+import com.aether.files.vault.VaultEntry
+import com.aether.files.vault.VaultRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,87 +81,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-enum class AppTab(val labelZh: String) {
-    OVERVIEW("總覽"),
-    BROWSE("瀏覽"),
-    CATEGORY("分類"),
-    TRASH("回收區")
-}
-
-data class TextPreviewUiState(
-    val item: FileItem,
-    val content: TextPreviewContent? = null,
-    val isLoading: Boolean = true,
-    val errorMessage: String? = null
-)
-
-data class ZipExtractUiState(
-    val item: FileItem,
-    val entries: List<ZipEntryInfo> = emptyList(),
-    val isLoading: Boolean = true,
-    val errorMessage: String? = null
-)
-
-data class AetherFilesUiState(
-    val activeTab: AppTab = AppTab.OVERVIEW,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val sortConfig: SortConfig = SortConfig(),
-    val viewMode: ViewMode = ViewMode.LIST,
-    val showHiddenFiles: Boolean = false,
-    val autoCheckUpdates: Boolean = true,
-    val updateState: UpdateUiState = UpdateUiState(),
-    val storageSummary: StorageSummary = StorageSummary.EMPTY,
-    val hasAllFilesAccess: Boolean = false,
-    val hasMediaPermission: Boolean = false,
-    val volumeRoots: List<StorageRoot> = emptyList(),
-    val authorizedRoots: List<StorageRoot> = emptyList(),
-    val activeRoot: StorageRoot? = null,
-    val breadcrumbs: List<PathSegment> = emptyList(),
-    val currentItems: List<FileItem> = emptyList(),
-    val displayedItems: List<FileItem> = emptyList(),
-    val currentDirectoryRestriction: DirectoryRestriction? = null,
-    val isCurrentDirectoryUnreadable: Boolean = false,
-    val searchQuery: String = "",
-    val isLoadingBrowse: Boolean = false,
-    val selectedCategory: FileCategory = FileCategory.IMAGES,
-    val categoryFiles: Map<FileCategory, List<FileItem>> = emptyMap(),
-    val categorySearchQuery: String = "",
-    val isScanningCategories: Boolean = false,
-    val trashEntries: List<TrashEntry> = emptyList(),
-    val selectedIds: Set<String> = emptySet(),
-    val isSelectionMode: Boolean = false,
-    val clipboard: ClipboardState? = null,
-    val operationProgress: OperationProgress? = null,
-    val newFolderDialogOpen: Boolean = false,
-    val renameTarget: FileItem? = null,
-    val deleteConfirmItems: List<FileItem> = emptyList(),
-    val permanentDeleteConfirmEntries: List<TrashEntry> = emptyList(),
-    val emptyTrashConfirmOpen: Boolean = false,
-    val detailsTarget: FileItem? = null,
-    val zipCompressItems: List<FileItem> = emptyList(),
-    val zipExtractState: ZipExtractUiState? = null,
-    val imagePreviewItem: FileItem? = null,
-    val textPreviewState: TextPreviewUiState? = null,
-    val settingsDialogOpen: Boolean = false,
-    val snackbarMessage: String? = null,
-    val startupWarningMessage: String? = null,
-    val isBootstrapped: Boolean = false
-) {
-    val currentSegment: PathSegment?
-        get() = breadcrumbs.lastOrNull()
-
-    val displayedCategoryItems: List<FileItem>
-        get() {
-            val raw = categoryFiles[selectedCategory].orEmpty()
-            val visible = FileSorter.filterHidden(raw, showHiddenFiles)
-            val filtered = FileSorter.filterByName(visible, categorySearchQuery)
-            return FileSorter.sort(filtered, sortConfig)
-        }
-
-    val allAvailableRoots: List<StorageRoot>
-        get() = volumeRoots + authorizedRoots
-}
+import java.io.File
 
 class AetherFilesViewModel(
     application: Application,
@@ -172,6 +124,18 @@ class AetherFilesViewModel(
         const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
     }
 
+    private val shellManager = PrivilegedShellManager(application)
+    private val privilegedFileSystem = PrivilegedFileSystem(shellManager).also {
+        fileRepository.privilegedFileSystem = it
+    }
+    private val apkInspector = ApkInspector(application)
+    private val apkInstaller = ApkInstaller(application, shellManager)
+    private val installedAppManager = InstalledAppManager(application, shellManager)
+    private val vaultRepository = VaultRepository(
+        vaultDir = File(application.filesDir, "aether_vault"),
+        tempPreviewDir = File(application.cacheDir, "vault_preview_tmp")
+    )
+
     private val _uiState = MutableStateFlow(initialStateOverride ?: AetherFilesUiState())
     val uiState: StateFlow<AetherFilesUiState> = _uiState.asStateFlow()
 
@@ -179,13 +143,30 @@ class AetherFilesViewModel(
     private var bootstrapJob: Job? = null
     private var resumeJob: Job? = null
     private var loadDirectoryJob: Job? = null
+    private var secondaryLoadJob: Job? = null
     private var refreshCategoriesJob: Job? = null
+    private var searchJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var analyzerJob: Job? = null
+    private var hashJob: Job? = null
+    private var terminalJob: Job? = null
+    private var batchInstallJob: Job? = null
+    private var conflictDeferred: CompletableDeferred<ConflictDecision>? = null
     private var startupUpdateCheckAttempted = false
+    private var lastBackgroundedAtMs: Long = 0L
 
     init {
         if (initialStateOverride == null) {
             bootstrap()
+            observeLanServer()
+        }
+    }
+
+    private fun observeLanServer() {
+        viewModelScope.launch {
+            LanServerService.state.collect { serverState ->
+                _uiState.update { it.copy(lanServerState = serverState) }
+            }
         }
     }
 
@@ -198,7 +179,7 @@ class AetherFilesViewModel(
                 .onFailure { startupWarnings.add("無法讀取偏好設定，已套用預設值") }
                 .getOrElse { UserPreferences() }
 
-            // 2. One-time cleanup of legacy v0.1.0/v0.1.1 demo items (never touches user files or trash)
+            // 2. One-time cleanup of legacy v0.1.0/v0.1.1 demo items
             if (!prefs.hasCleanedLegacyDemo) {
                 val cleanupResult = runCatching { legacyDemoCleaner(getApplication()) }
                 val err = cleanupResult.exceptionOrNull()
@@ -224,7 +205,7 @@ class AetherFilesViewModel(
                     .getOrDefault(emptyList())
             }
 
-            // 5. All Files Access check & storage volume discovery
+            // 5. All Files Access & storage volumes
             val hasAllFiles = runCatching { hasAllFilesAccessProvider(getApplication()) }
                 .onFailure { startupWarnings.add("無法檢查所有檔案存取權限") }
                 .getOrDefault(false)
@@ -241,6 +222,23 @@ class AetherFilesViewModel(
             val hasMediaPerm = runCatching { hasMediaPermissionProvider(getApplication()) }
                 .onFailure { startupWarnings.add("無法檢查媒體權限，請於需要時手動授權") }
                 .getOrDefault(false)
+
+            // 7. Privileged status & vault initialization (non-blocking, safe fallback)
+            val shizukuStatus = runCatching { shellManager.refreshShizukuStatus() }
+                .getOrDefault(ShizukuStatus.NOT_INSTALLED)
+            val rootStatus = if (prefs.rootModeEnabled && !prefs.rootPermissionDenied) {
+                runCatching { shellManager.detectAndRequestRoot(requestInteractive = false) }
+                    .getOrDefault(RootStatus.UNKNOWN)
+            } else {
+                runCatching {
+                    if (shellManager.isSuBinaryPresent()) RootStatus.UNKNOWN else RootStatus.NOT_AVAILABLE
+                }.getOrDefault(RootStatus.NOT_AVAILABLE)
+            }
+            val vaultInit = runCatching { vaultRepository.isInitialized() }.getOrDefault(false)
+            val vaultBio = if (vaultInit) {
+                runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false)
+            } else false
+            runCatching { vaultRepository.purgeTempPreviewFiles() }
 
             val combinedWarning = startupWarnings.takeIf { it.isNotEmpty() }?.joinToString("；")
             val initialSnackbar = when {
@@ -267,13 +265,26 @@ class AetherFilesViewModel(
                     viewMode = prefs.viewMode,
                     showHiddenFiles = prefs.showHiddenFiles,
                     autoCheckUpdates = prefs.autoCheckUpdates,
+                    autoBackupOnSave = prefs.autoBackupOnSave,
+                    rootModeEnabled = prefs.rootModeEnabled,
+                    rootPermissionDenied = prefs.rootPermissionDenied,
+                    vaultAutoLockSeconds = prefs.vaultAutoLockSeconds,
+                    bookmarks = prefs.bookmarks,
+                    recentFiles = prefs.recentFiles,
                     hasAllFilesAccess = hasAllFiles,
                     hasMediaPermission = hasMediaPerm,
+                    shizukuStatus = shizukuStatus,
+                    rootStatus = rootStatus,
                     volumeRoots = volumes,
                     authorizedRoots = prefs.safRoots,
                     activeRoot = initialRoot,
                     breadcrumbs = initialBreadcrumbs,
                     trashEntries = initialTrash,
+                    vaultState = state.vaultState.copy(
+                        isInitialized = vaultInit,
+                        biometricEnabled = vaultBio,
+                        isUnlocked = false
+                    ),
                     startupWarningMessage = combinedWarning,
                     snackbarMessage = initialSnackbar,
                     isBootstrapped = true
@@ -297,6 +308,16 @@ class AetherFilesViewModel(
         resumeJob?.cancel()
         resumeJob = viewModelScope.launch {
             bootstrapJob?.join()
+            // Check vault auto-lock timeout
+            val now = clockEpochMs()
+            val lockTimeoutMs = _uiState.value.vaultAutoLockSeconds * 1000L
+            if (lastBackgroundedAtMs > 0L && now - lastBackgroundedAtMs >= lockTimeoutMs) {
+                lockVault()
+            }
+            lastBackgroundedAtMs = 0L
+
+            refreshPrivilegedStatuses()
+
             val prevState = _uiState.value
             val newHasAllFiles = runCatching { hasAllFilesAccessProvider(getApplication()) }
                 .getOrDefault(prevState.hasAllFilesAccess)
@@ -381,6 +402,14 @@ class AetherFilesViewModel(
                 }
             }
 
+            // Resume APK inspector install flow if returning from unknown sources settings
+            val inspector = _uiState.value.apkInspectorState
+            if (inspector != null && inspector.needsUnknownSourcesPermission && apkInstaller.canRequestPackageInstalls()) {
+                _uiState.update {
+                    it.copy(apkInspectorState = it.apkInspectorState?.copy(needsUnknownSourcesPermission = false))
+                }
+            }
+
             val updateSnapshot = _uiState.value.updateState
             if (updateSnapshot.awaitingInstallPermission) {
                 _uiState.update {
@@ -390,6 +419,13 @@ class AetherFilesViewModel(
                     installVerifiedApk()
                 }
             }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        lastBackgroundedAtMs = clockEpochMs()
+        if (_uiState.value.vaultState.isUnlocked) {
+            vaultRepository.purgeTempPreviewFiles()
         }
     }
 
@@ -404,10 +440,12 @@ class AetherFilesViewModel(
         return FileSorter.sort(filtered, sortConfig)
     }
 
+    // Navigation & tabs
     fun selectTab(tab: AppTab) {
         _uiState.update {
             it.copy(
                 activeTab = tab,
+                activeToolScreen = null,
                 selectedIds = emptySet(),
                 isSelectionMode = false
             )
@@ -415,6 +453,21 @@ class AetherFilesViewModel(
         if (tab == AppTab.TRASH) {
             refreshTrash()
         }
+    }
+
+    fun openToolScreen(screen: ToolScreen) {
+        _uiState.update { it.copy(activeTab = AppTab.TOOLS, activeToolScreen = screen) }
+        when (screen) {
+            ToolScreen.INSTALLED_APPS -> loadInstalledApps(_uiState.value.installedAppsState.includeSystem)
+            ToolScreen.TERMINAL -> initTerminalInCurrentFolder()
+            ToolScreen.VAULT -> refreshVaultMeta()
+            ToolScreen.STORAGE_ANALYZER -> Unit
+            ToolScreen.LAN_SERVER -> Unit
+        }
+    }
+
+    fun closeToolScreen() {
+        _uiState.update { it.copy(activeToolScreen = null) }
     }
 
     fun openCategoryFromOverview(category: FileCategory) {
@@ -438,11 +491,10 @@ class AetherFilesViewModel(
         }
     }
 
+    // Theme, sort, view, settings
     fun setThemeMode(mode: ThemeMode) {
         _uiState.update { it.copy(themeMode = mode) }
-        viewModelScope.launch {
-            runCatching { preferencesRepository.setThemeMode(mode) }
-        }
+        viewModelScope.launch { runCatching { preferencesRepository.setThemeMode(mode) } }
     }
 
     fun cycleThemeQuick() {
@@ -481,9 +533,7 @@ class AetherFilesViewModel(
                 )
             )
         }
-        viewModelScope.launch {
-            runCatching { preferencesRepository.setSortConfig(config) }
-        }
+        viewModelScope.launch { runCatching { preferencesRepository.setSortConfig(config) } }
     }
 
     fun setShowHiddenFiles(show: Boolean) {
@@ -498,20 +548,28 @@ class AetherFilesViewModel(
                 )
             )
         }
-        viewModelScope.launch {
-            runCatching { preferencesRepository.setShowHiddenFiles(show) }
-        }
+        viewModelScope.launch { runCatching { preferencesRepository.setShowHiddenFiles(show) } }
+        reloadCurrentDirectory()
         refreshCategoriesAndStorage()
+    }
+
+    fun setAutoBackupOnSave(enabled: Boolean) {
+        _uiState.update { it.copy(autoBackupOnSave = enabled) }
+        viewModelScope.launch { runCatching { preferencesRepository.setAutoBackupOnSave(enabled) } }
+    }
+
+    fun setVaultAutoLockSeconds(seconds: Int) {
+        _uiState.update { it.copy(vaultAutoLockSeconds = seconds) }
+        viewModelScope.launch { runCatching { preferencesRepository.setVaultAutoLockSeconds(seconds) } }
     }
 
     fun toggleViewMode() {
         val next = if (_uiState.value.viewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST
         _uiState.update { it.copy(viewMode = next) }
-        viewModelScope.launch {
-            runCatching { preferencesRepository.setViewMode(next) }
-        }
+        viewModelScope.launch { runCatching { preferencesRepository.setViewMode(next) } }
     }
 
+    // Search & recursive filter
     fun updateSearchQuery(query: String) {
         _uiState.update { state ->
             state.copy(
@@ -524,10 +582,357 @@ class AetherFilesViewModel(
                 )
             )
         }
+        if (_uiState.value.searchFilter.isRecursive) {
+            triggerRecursiveSearch()
+        }
+    }
+
+    fun setSearchRecursive(enabled: Boolean) {
+        _uiState.update {
+            it.copy(searchFilter = it.searchFilter.copy(isRecursive = enabled, results = emptyList()))
+        }
+        if (enabled) triggerRecursiveSearch()
+    }
+
+    fun updateSearchFilter(
+        category: FileCategory? = _uiState.value.searchFilter.categoryFilter,
+        minSizeBytes: Long = _uiState.value.searchFilter.minSizeBytes,
+        modifiedAfterMillis: Long = _uiState.value.searchFilter.modifiedAfterMillis
+    ) {
+        _uiState.update {
+            it.copy(
+                searchFilter = it.searchFilter.copy(
+                    categoryFilter = category,
+                    minSizeBytes = minSizeBytes,
+                    modifiedAfterMillis = modifiedAfterMillis,
+                    isRecursive = true
+                )
+            )
+        }
+        triggerRecursiveSearch()
+    }
+
+    fun clearSearchFilters() {
+        searchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                searchQuery = "",
+                searchFilter = SearchFilterState(),
+                displayedItems = computeDisplayedItems(
+                    it.currentItems,
+                    "",
+                    it.sortConfig,
+                    it.showHiddenFiles
+                )
+            )
+        }
+    }
+
+    private fun triggerRecursiveSearch() {
+        val state = _uiState.value
+        val seg = state.currentSegment ?: return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(searchFilter = it.searchFilter.copy(isSearching = true)) }
+            val filter = _uiState.value.searchFilter
+            val found = runCatching {
+                fileRepository.recursiveSearch(
+                    rootUri = seg.uri,
+                    source = seg.source,
+                    displayPath = state.breadcrumbs.joinToString("/") { it.label },
+                    query = _uiState.value.searchQuery,
+                    categoryFilter = filter.categoryFilter,
+                    minSizeBytes = filter.minSizeBytes,
+                    modifiedAfterMillis = filter.modifiedAfterMillis,
+                    includeHidden = _uiState.value.showHiddenFiles
+                )
+            }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    searchFilter = it.searchFilter.copy(
+                        isSearching = false,
+                        results = FileSorter.sort(found, it.sortConfig)
+                    )
+                )
+            }
+        }
     }
 
     fun updateCategorySearchQuery(query: String) {
         _uiState.update { it.copy(categorySearchQuery = query) }
+    }
+
+    // Bookmarks & recents
+    fun toggleCurrentFolderBookmark() {
+        val seg = _uiState.value.currentSegment ?: return
+        viewModelScope.launch {
+            val item = BookmarkItem(
+                uri = seg.uri,
+                name = seg.label,
+                displayPath = _uiState.value.breadcrumbs.joinToString("/") { it.label },
+                source = seg.source.name
+            )
+            val added = runCatching { preferencesRepository.toggleBookmark(item) }.getOrDefault(false)
+            val prefs = runCatching { preferencesRepository.preferencesFlow.first() }.getOrNull()
+            if (prefs != null) {
+                _uiState.update {
+                    it.copy(
+                        bookmarks = prefs.bookmarks,
+                        snackbarMessage = if (added) "已加入書籤「${seg.label}」" else "已移除書籤「${seg.label}」"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openBookmark(bookmark: BookmarkItem) {
+        val source = runCatching { StorageSource.valueOf(bookmark.source) }.getOrDefault(StorageSource.LOCAL_FILE)
+        val seg = PathSegment(bookmark.name, bookmark.uri, source)
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.BROWSE,
+                breadcrumbs = listOf(seg),
+                searchQuery = "",
+                selectedIds = emptySet(),
+                isSelectionMode = false
+            )
+        }
+        loadDirectory(bookmark.uri, source, bookmark.displayPath, resetTo = listOf(seg))
+    }
+
+    fun removeBookmark(uri: String) {
+        viewModelScope.launch {
+            runCatching { preferencesRepository.removeBookmark(uri) }
+            _uiState.update { it.copy(bookmarks = it.bookmarks.filterNot { b -> b.uri == uri }) }
+        }
+    }
+
+    fun openRecentFile(recent: RecentFileItem) {
+        val source = runCatching { StorageSource.valueOf(recent.source) }.getOrDefault(StorageSource.LOCAL_FILE)
+        val item = FileItem(
+            id = "recent:${recent.uri}",
+            name = recent.name,
+            uri = recent.uri,
+            parentUri = recent.uri.substringBeforeLast('/'),
+            displayPath = recent.displayPath,
+            isDirectory = false,
+            sizeBytes = recent.sizeBytes,
+            lastModifiedMillis = recent.openedAtMillis,
+            mimeType = recent.mimeType,
+            category = FileClassifier.classify(recent.name, recent.mimeType, false),
+            source = source
+        )
+        openFile(item)
+    }
+
+    fun clearRecentFiles() {
+        viewModelScope.launch {
+            runCatching { preferencesRepository.clearRecentFiles() }
+            _uiState.update { it.copy(recentFiles = emptyList(), snackbarMessage = "已清除最近開啟紀錄") }
+        }
+    }
+
+    private fun recordRecent(item: FileItem) {
+        if (item.isDirectory) return
+        viewModelScope.launch {
+            val entry = RecentFileItem(
+                uri = item.uri,
+                name = item.name,
+                displayPath = item.displayPath,
+                mimeType = item.mimeType,
+                sizeBytes = item.sizeBytes,
+                openedAtMillis = clockEpochMs(),
+                source = item.source.name
+            )
+            runCatching { preferencesRepository.recordRecentFile(entry) }
+            _uiState.update {
+                it.copy(recentFiles = (listOf(entry) + it.recentFiles.filterNot { r -> r.uri == entry.uri }).take(25))
+            }
+        }
+    }
+
+    // Dual-pane mode
+    fun toggleDualPane() {
+        val enabling = !_uiState.value.dualPaneEnabled
+        _uiState.update { it.copy(dualPaneEnabled = enabling) }
+        if (enabling && _uiState.value.secondaryPane.currentSegment == null) {
+            val defaultRoot = _uiState.value.allAvailableRoots.firstOrNull() ?: return
+            selectSecondaryRoot(defaultRoot)
+        }
+    }
+
+    fun selectSecondaryRoot(root: StorageRoot) {
+        val seg = PathSegment(root.label, root.uri, root.source)
+        loadSecondaryDirectory(root.uri, root.source, root.label, listOf(seg))
+    }
+
+    fun navigateSecondaryTo(item: FileItem) {
+        if (!item.isDirectory) return
+        val newTrail = _uiState.value.secondaryPane.breadcrumbs + PathSegment(item.name, item.uri, item.source)
+        loadSecondaryDirectory(item.uri, item.source, newTrail.joinToString("/") { it.label }, newTrail)
+    }
+
+    fun navigateSecondaryUp() {
+        val trail = _uiState.value.secondaryPane.breadcrumbs
+        if (trail.size <= 1) return
+        val next = trail.dropLast(1)
+        val last = next.last()
+        loadSecondaryDirectory(last.uri, last.source, next.joinToString("/") { it.label }, next)
+    }
+
+    fun transferToSecondaryPane(items: List<FileItem>, isMove: Boolean) {
+        val dest = _uiState.value.secondaryPane.currentSegment ?: return
+        executeCopyOrMoveWithConflictDialog(items, dest.uri, dest.source, isMove)
+    }
+
+    private fun loadSecondaryDirectory(
+        uri: String,
+        source: StorageSource,
+        displayPath: String,
+        resetTo: List<PathSegment>
+    ) {
+        secondaryLoadJob?.cancel()
+        secondaryLoadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(secondaryPane = it.secondaryPane.copy(isLoading = true, breadcrumbs = resetTo, errorMessage = null))
+            }
+            val result = fileRepository.listDirectoryDetailed(uri, source, displayPath, _uiState.value.showHiddenFiles)
+            _uiState.update { state ->
+                val sorted = computeDisplayedItems(result.items, "", state.sortConfig, state.showHiddenFiles)
+                state.copy(
+                    secondaryPane = state.secondaryPane.copy(
+                        isLoading = false,
+                        items = sorted,
+                        errorMessage = result.errorMessage
+                    )
+                )
+            }
+        }
+    }
+
+    // Privileged modes (Shizuku & Root)
+    fun refreshPrivilegedStatuses() {
+        val shizuku = runCatching { shellManager.refreshShizukuStatus() }
+            .getOrDefault(ShizukuStatus.NOT_INSTALLED)
+        val root = shellManager.rootStatus.value
+        val activeMode = when {
+            shellManager.activeMode.value == PrivilegeMode.SHIZUKU && shizuku != ShizukuStatus.AUTHORIZED -> PrivilegeMode.NORMAL
+            shellManager.activeMode.value == PrivilegeMode.ROOT && root != RootStatus.AUTHORIZED -> PrivilegeMode.NORMAL
+            else -> shellManager.activeMode.value
+        }
+        _uiState.update {
+            it.copy(shizukuStatus = shizuku, rootStatus = root, activePrivilegeMode = activeMode)
+        }
+    }
+
+    fun requestShizukuPermission() {
+        val started = shellManager.requestShizukuPermission()
+        if (!started) {
+            showMessage("無法向 Shizuku 請求授權，請確認 Shizuku 已啟動且為新版（v11+）")
+        }
+    }
+
+    fun onShizukuPermissionResult(granted: Boolean) {
+        refreshPrivilegedStatuses()
+        if (granted) {
+            shellManager.bindShizukuService()
+            showMessage("Shizuku 已授權！現在可以切換至「根目錄 (Shizuku)」瀏覽")
+        } else {
+            showMessage("未授予 Shizuku 權限，維持一般瀏覽模式")
+        }
+    }
+
+    fun toggleRootMode(enabled: Boolean) {
+        if (!enabled) {
+            viewModelScope.launch {
+                runCatching { preferencesRepository.setRootModeEnabled(false) }
+                shellManager.setActiveMode(PrivilegeMode.NORMAL)
+                _uiState.update {
+                    it.copy(
+                        rootModeEnabled = false,
+                        activePrivilegeMode = if (it.activePrivilegeMode == PrivilegeMode.ROOT) PrivilegeMode.NORMAL else it.activePrivilegeMode,
+                        snackbarMessage = "已關閉 Root 模式"
+                    )
+                }
+            }
+            return
+        }
+        if (_uiState.value.rootPermissionDenied) {
+            showMessage("先前已拒絕 Root 授權。若需重試，請先在 Magisk／KernelSU／APatch 中授權後再重開此開關。")
+        }
+        viewModelScope.launch {
+            val status = shellManager.detectAndRequestRoot(requestInteractive = true)
+            when (status) {
+                RootStatus.AUTHORIZED -> {
+                    runCatching {
+                        preferencesRepository.setRootModeEnabled(true)
+                        preferencesRepository.setRootPermissionDenied(false)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            rootModeEnabled = true,
+                            rootPermissionDenied = false,
+                            rootStatus = status,
+                            snackbarMessage = "Root 模式已授權，可瀏覽 /data/data 與系統目錄"
+                        )
+                    }
+                }
+                RootStatus.NOT_AVAILABLE -> {
+                    runCatching { preferencesRepository.setRootModeEnabled(false) }
+                    _uiState.update {
+                        it.copy(
+                            rootModeEnabled = false,
+                            rootStatus = status,
+                            snackbarMessage = "此裝置未偵測到 Root（su），無法啟用 Root 模式"
+                        )
+                    }
+                }
+                else -> {
+                    runCatching {
+                        preferencesRepository.setRootModeEnabled(false)
+                        preferencesRepository.setRootPermissionDenied(true)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            rootModeEnabled = false,
+                            rootPermissionDenied = true,
+                            rootStatus = status,
+                            snackbarMessage = "Root 授權遭拒或失敗，已維持一般模式"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun switchPrivilegeMode(mode: PrivilegeMode) {
+        when (mode) {
+            PrivilegeMode.NORMAL -> {
+                shellManager.setActiveMode(PrivilegeMode.NORMAL)
+                _uiState.update { it.copy(activePrivilegeMode = PrivilegeMode.NORMAL) }
+                _uiState.value.volumeRoots.firstOrNull()?.let { selectRoot(it) }
+            }
+            PrivilegeMode.SHIZUKU -> {
+                if (shellManager.setActiveMode(PrivilegeMode.SHIZUKU)) {
+                    _uiState.update { it.copy(activePrivilegeMode = PrivilegeMode.SHIZUKU) }
+                    selectRoot(
+                        StorageRoot("shizuku:/", "根目錄 (Shizuku)", "/", StorageSource.SHIZUKU, "Shell 身分（非 Root）")
+                    )
+                } else {
+                    showMessage("Shizuku 尚未啟動或未授權，請先至設定頁完成授權")
+                }
+            }
+            PrivilegeMode.ROOT -> {
+                if (_uiState.value.rootModeEnabled && shellManager.setActiveMode(PrivilegeMode.ROOT)) {
+                    _uiState.update { it.copy(activePrivilegeMode = PrivilegeMode.ROOT) }
+                    selectRoot(
+                        StorageRoot("root:/", "根目錄 (Root)", "/", StorageSource.ROOT, "超級使用者 (uid 0)")
+                    )
+                } else {
+                    showMessage("請先至設定頁啟用並授權 Root 模式")
+                }
+            }
+        }
     }
 
     fun onMediaPermissionResult() {
@@ -543,6 +948,10 @@ class AetherFilesViewModel(
         refreshCategoriesAndStorage()
     }
 
+    fun onNotificationPermissionResult() {
+        // Handled gracefully by LAN service
+    }
+
     fun onSafTreeGranted(treeUri: Uri) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
@@ -553,7 +962,7 @@ class AetherFilesViewModel(
             val label = DocumentFile.fromTreeUri(ctx, treeUri)?.name?.takeIf { it.isNotBlank() }
                 ?: "已授權資料夾"
             val root = StorageRoot(
-                id = "saf:${treeUri}",
+                id = "saf:$treeUri",
                 label = label,
                 uri = treeUri.toString(),
                 source = StorageSource.SAF_DOCUMENT,
@@ -606,12 +1015,19 @@ class AetherFilesViewModel(
 
     fun selectRoot(root: StorageRoot) {
         val segment = PathSegment(label = root.label, uri = root.uri, source = root.source)
+        val privMode = when (root.source) {
+            StorageSource.SHIZUKU -> PrivilegeMode.SHIZUKU
+            StorageSource.ROOT -> PrivilegeMode.ROOT
+            else -> PrivilegeMode.NORMAL
+        }
         _uiState.update {
             it.copy(
                 activeTab = AppTab.BROWSE,
                 activeRoot = root,
+                activePrivilegeMode = privMode,
                 breadcrumbs = listOf(segment),
                 searchQuery = "",
+                searchFilter = SearchFilterState(),
                 selectedIds = emptySet(),
                 isSelectionMode = false
             )
@@ -628,6 +1044,7 @@ class AetherFilesViewModel(
         _uiState.update {
             it.copy(
                 searchQuery = "",
+                searchFilter = SearchFilterState(),
                 selectedIds = emptySet(),
                 isSelectionMode = false
             )
@@ -655,6 +1072,7 @@ class AetherFilesViewModel(
             _uiState.update {
                 it.copy(
                     searchQuery = "",
+                    searchFilter = SearchFilterState(),
                     selectedIds = emptySet(),
                     isSelectionMode = false
                 )
@@ -665,30 +1083,128 @@ class AetherFilesViewModel(
         openFile(item)
     }
 
+    // Opening files with rich built-in viewers
     fun openFile(item: FileItem) {
+        recordRecent(item)
         when {
-            FileClassifier.isPreviewableImage(item.name, item.mimeType) -> {
-                _uiState.update { it.copy(imagePreviewItem = item) }
-            }
-            FileClassifier.isZipArchive(item.name, item.mimeType) -> {
-                openZipInspectDialog(item)
-            }
-            FileClassifier.isPreviewableText(item.name, item.mimeType) -> {
-                openTextPreview(item)
-            }
-            else -> {
-                openWithSystemApp(item)
-            }
+            FileClassifier.isApkOrSplitContainer(item.name) -> openApkInspector(item)
+            FileClassifier.isPreviewableImage(item.name, item.mimeType) -> openImagePreview(item)
+            FileClassifier.isVideo(item.name, item.mimeType) -> openMediaPlayer(item, isVideo = true)
+            FileClassifier.isAudio(item.name, item.mimeType) -> openMediaPlayer(item, isVideo = false)
+            FileClassifier.isPdf(item.name, item.mimeType) -> openPdfViewer(item)
+            FileClassifier.isRarArchive(item.name, item.mimeType) -> openArchiveBrowser(item)
+            FileClassifier.isSupportedArchive(item.name, item.mimeType) -> openArchiveBrowser(item)
+            FileClassifier.isPreviewableText(item.name, item.mimeType) -> openTextPreview(item)
+            else -> _uiState.update { it.copy(openAsTarget = item) }
         }
     }
 
-    fun openWithSystemApp(item: FileItem) {
-        val ok = fileRepository.openWithSystemApp(item)
+    fun openAsType(item: FileItem, type: String) {
+        _uiState.update { it.copy(openAsTarget = null) }
+        when (type) {
+            "text" -> openTextPreview(item)
+            "image" -> openImagePreview(item)
+            "video" -> openMediaPlayer(item, isVideo = true)
+            "audio" -> openMediaPlayer(item, isVideo = false)
+            "archive" -> openArchiveBrowser(item)
+            "pdf" -> openPdfViewer(item)
+            "apk" -> openApkInspector(item)
+            else -> openWithSystemApp(item)
+        }
+    }
+
+    fun dismissOpenAsDialog() {
+        _uiState.update { it.copy(openAsTarget = null) }
+    }
+
+    fun openWithSystemApp(item: FileItem, mimeOverride: String? = null) {
+        val ok = fileRepository.openWithSystemApp(item, mimeOverride)
         if (!ok) {
             showMessage("找不到可開啟此檔案類型的系統應用程式")
         }
     }
 
+    fun shareItems(items: List<FileItem>) {
+        if (!fileRepository.shareItems(items)) {
+            showMessage("無法分享所選項目（資料夾或無讀取權限）")
+        }
+    }
+
+    // Image Preview with sibling swipe
+    private fun openImagePreview(item: FileItem) {
+        val pool = when (_uiState.value.activeTab) {
+            AppTab.CATEGORY -> _uiState.value.displayedCategoryItems
+            else -> _uiState.value.displayedItems
+        }
+        val siblings = pool.filter { !it.isDirectory && FileClassifier.isPreviewableImage(it.name, it.mimeType) }
+            .ifEmpty { listOf(item) }
+        _uiState.update {
+            it.copy(imagePreviewItem = item, imagePreviewSiblings = siblings)
+        }
+    }
+
+    fun dismissImagePreview() {
+        _uiState.update { it.copy(imagePreviewItem = null, imagePreviewSiblings = emptyList()) }
+    }
+
+    // Media3 Player (Video / Audio)
+    private fun openMediaPlayer(item: FileItem, isVideo: Boolean) {
+        viewModelScope.launch {
+            val localFile = fileRepository.materializeToLocalFile(item, "media_tmp").getOrNull()
+            val uriStr = localFile?.toURI()?.toString() ?: item.uri
+            val pool = when (_uiState.value.activeTab) {
+                AppTab.CATEGORY -> _uiState.value.displayedCategoryItems
+                else -> _uiState.value.displayedItems
+            }.filter {
+                !it.isDirectory && if (isVideo) FileClassifier.isVideo(it.name, it.mimeType)
+                else FileClassifier.isAudio(it.name, it.mimeType)
+            }.ifEmpty { listOf(item) }
+            val idx = pool.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+            _uiState.update {
+                it.copy(mediaPlayerState = MediaPlayerUiState(item, uriStr, isVideo, pool, idx))
+            }
+        }
+    }
+
+    fun switchMediaPlaylistItem(index: Int) {
+        val current = _uiState.value.mediaPlayerState ?: return
+        val target = current.playlist.getOrNull(index) ?: return
+        openMediaPlayer(target, current.isVideo)
+    }
+
+    fun dismissMediaPlayer() {
+        _uiState.update { it.copy(mediaPlayerState = null) }
+    }
+
+    // PDF Viewer
+    private fun openPdfViewer(item: FileItem) {
+        _uiState.update { it.copy(pdfViewerState = PdfViewerUiState(item = item, isLoading = true)) }
+        viewModelScope.launch {
+            fileRepository.materializeToLocalFile(item, "pdf_tmp")
+                .onSuccess { file ->
+                    _uiState.update {
+                        it.copy(pdfViewerState = PdfViewerUiState(item = item, localFile = file, isLoading = false))
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            pdfViewerState = PdfViewerUiState(
+                                item = item,
+                                isLoading = false,
+                                errorMessage = err.message ?: "無法開啟 PDF 檔案"
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissPdfViewer() {
+        _uiState.update { it.copy(pdfViewerState = null) }
+    }
+
+    // Text Editor
     private fun openTextPreview(item: FileItem) {
         _uiState.update { it.copy(textPreviewState = TextPreviewUiState(item = item, isLoading = true)) }
         viewModelScope.launch {
@@ -699,6 +1215,8 @@ class AetherFilesViewModel(
                         textPreviewState = TextPreviewUiState(
                             item = item,
                             content = content,
+                            editedText = content.text,
+                            isDirty = false,
                             isLoading = false
                         )
                     )
@@ -717,35 +1235,146 @@ class AetherFilesViewModel(
         }
     }
 
-    fun dismissImagePreview() {
-        _uiState.update { it.copy(imagePreviewItem = null) }
+    fun updateEditedText(newText: String) {
+        _uiState.update { state ->
+            val current = state.textPreviewState ?: return@update state
+            state.copy(
+                textPreviewState = current.copy(
+                    editedText = newText,
+                    isDirty = newText != current.content?.text
+                )
+            )
+        }
+    }
+
+    fun replaceAllInEditor(find: String, replace: String, ignoreCase: Boolean = true): Int {
+        val current = _uiState.value.textPreviewState ?: return 0
+        val (updated, count) = TextEncodingUtils.replaceAll(current.editedText, find, replace, ignoreCase)
+        if (count > 0) updateEditedText(updated)
+        return count
+    }
+
+    fun saveEditedText() {
+        val current = _uiState.value.textPreviewState ?: return
+        val content = current.content ?: return
+        if (current.isSaving) return
+        _uiState.update { it.copy(textPreviewState = current.copy(isSaving = true)) }
+        viewModelScope.launch {
+            fileRepository.writeTextFile(
+                item = current.item,
+                content = current.editedText,
+                charset = content.charset,
+                includeBom = content.hasBom,
+                autoBackup = _uiState.value.autoBackupOnSave
+            ).onSuccess {
+                val lines = if (current.editedText.isEmpty()) 0 else current.editedText.count { it == '\n' } + 1
+                _uiState.update {
+                    it.copy(
+                        textPreviewState = current.copy(
+                            content = content.copy(text = current.editedText, lineCount = lines),
+                            isDirty = false,
+                            isSaving = false
+                        ),
+                        snackbarMessage = if (_uiState.value.autoBackupOnSave) "已儲存檔案（已自動建立 .bak 備份）" else "已儲存檔案"
+                    )
+                }
+                reloadCurrentDirectory()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        textPreviewState = current.copy(isSaving = false),
+                        snackbarMessage = "存檔失敗：${err.message ?: "無寫入權限"}"
+                    )
+                }
+            }
+        }
     }
 
     fun dismissTextPreview() {
         _uiState.update { it.copy(textPreviewState = null) }
     }
 
-    fun openZipInspectDialog(item: FileItem) {
-        _uiState.update { it.copy(zipExtractState = ZipExtractUiState(item = item, isLoading = true)) }
+    // Archive Browser (ZIP/TAR/GZ/BZ2/XZ/7Z + honest RAR notice)
+    fun openArchiveBrowser(item: FileItem, password: String? = null) {
+        val format = ArchiveEngine.detectFormat(item.name)
+        if (format == ArchiveFormat.RAR) {
+            _uiState.update {
+                it.copy(
+                    archiveBrowserState = ArchiveBrowserUiState(
+                        item = item,
+                        format = ArchiveFormat.RAR,
+                        isLoading = false,
+                        isUnsupportedRar = true,
+                        errorMessage = "RAR 為專有授權格式（unrar 授權限制），AetherFiles 不內建瀏覽與解壓，請點擊「用其他 App 開啟」。"
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(archiveBrowserState = ArchiveBrowserUiState(item = item, format = format, isLoading = true))
+        }
         viewModelScope.launch {
-            val res = fileRepository.inspectZip(item)
-            res.onSuccess { entries ->
+            val localFile = fileRepository.materializeToLocalFile(item, "archive_tmp").getOrElse { err ->
                 _uiState.update {
                     it.copy(
-                        zipExtractState = ZipExtractUiState(
+                        archiveBrowserState = ArchiveBrowserUiState(
                             item = item,
+                            format = format,
+                            isLoading = false,
+                            errorMessage = err.message ?: "無法存取壓縮檔"
+                        )
+                    )
+                }
+                return@launch
+            }
+            try {
+                val entries = withContext(Dispatchers.IO) { ArchiveEngine.listEntries(localFile, password) }
+                _uiState.update {
+                    it.copy(
+                        archiveBrowserState = ArchiveBrowserUiState(
+                            item = item,
+                            localFile = localFile,
+                            format = format,
                             entries = entries,
                             isLoading = false
                         )
                     )
                 }
-            }.onFailure { err ->
+            } catch (e: ArchivePasswordRequiredException) {
                 _uiState.update {
                     it.copy(
-                        zipExtractState = ZipExtractUiState(
+                        archiveBrowserState = ArchiveBrowserUiState(
                             item = item,
+                            localFile = localFile,
+                            format = format,
                             isLoading = false,
-                            errorMessage = err.message ?: "無法讀取 ZIP 壓縮檔內容"
+                            needsPassword = true,
+                            errorMessage = e.message
+                        )
+                    )
+                }
+            } catch (e: UnsupportedProprietaryArchiveException) {
+                _uiState.update {
+                    it.copy(
+                        archiveBrowserState = ArchiveBrowserUiState(
+                            item = item,
+                            format = format,
+                            isLoading = false,
+                            isUnsupportedRar = true,
+                            errorMessage = e.message
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        archiveBrowserState = ArchiveBrowserUiState(
+                            item = item,
+                            localFile = localFile,
+                            format = format,
+                            isLoading = false,
+                            errorMessage = e.message ?: "無法解析封存檔內容"
                         )
                     )
                 }
@@ -753,37 +1382,65 @@ class AetherFilesViewModel(
         }
     }
 
-    fun dismissZipExtractDialog() {
-        _uiState.update { it.copy(zipExtractState = null) }
+    fun dismissArchiveBrowser() {
+        _uiState.update { it.copy(archiveBrowserState = null) }
     }
 
-    private fun resolveActionDestination(): Pair<String, StorageSource>? {
-        val state = _uiState.value
-        val currentSeg = state.currentSegment
-        if (state.activeTab == AppTab.BROWSE && currentSeg != null) {
-            return currentSeg.uri to currentSeg.source
+    fun getDefaultExtractDirPath(): String = resolveLocalActionFolder().absolutePath
+
+    private fun resolveExtractTargetFolder(targetDirPath: String?): File {
+        val cleaned = targetDirPath?.trim().orEmpty()
+        if (cleaned.isNotEmpty()) {
+            val candidate = File(cleaned)
+            runCatching { if (!candidate.exists()) candidate.mkdirs() }
+            if (candidate.exists() && candidate.isDirectory) return candidate
         }
-        val fallbackRoot = state.activeRoot ?: state.allAvailableRoots.firstOrNull()
-        return fallbackRoot?.let { it.uri to it.source }
+        return resolveLocalActionFolder()
     }
 
-    fun extractZip(item: FileItem, targetFolderName: String) {
-        val dest = resolveActionDestination()
-        if (dest == null) {
-            dismissZipExtractDialog()
-            showMessage("請先開啟「所有檔案存取」或授權一個資料夾後再解壓縮")
-            return
-        }
-        val (destParentUri, destSource) = dest
-
-        dismissZipExtractDialog()
+    fun extractArchiveAll(targetFolderName: String, password: String?, targetDirPath: String? = null) {
+        val state = _uiState.value.archiveBrowserState ?: return
+        val localFile = state.localFile ?: return
+        val destParent = resolveExtractTargetFolder(targetDirPath)
+        val destDir = File(destParent, targetFolderName.trim().ifBlank { state.item.name.substringBeforeLast('.') })
+        dismissArchiveBrowser()
         runCancellableOperation(
-            onSuccessMessage = { count -> "已解壓縮 $count 個項目至「$targetFolderName」" },
+            onSuccessMessage = { count -> "已解壓縮 $count 個項目至「${destDir.absolutePath}」" },
             action = { onProgress ->
-                fileRepository.extractZip(item, destParentUri, destSource, targetFolderName, onProgress)
-                    .getOrThrow()
+                withContext(Dispatchers.IO) {
+                    ArchiveEngine.extractAll(localFile, destDir, password) { name, done ->
+                        onProgress(OperationProgress(OperationType.ARCHIVE_EXTRACT, name, done, state.entries.size))
+                    }
+                }
             }
         )
+    }
+
+    fun extractArchiveSingleEntry(entryName: String, password: String?, targetDirPath: String? = null) {
+        val state = _uiState.value.archiveBrowserState ?: return
+        val localFile = state.localFile ?: return
+        val destParent = resolveExtractTargetFolder(targetDirPath)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    ArchiveEngine.extractSingleEntry(localFile, entryName, destParent, password)
+                }
+            }.onSuccess { out ->
+                showMessage("已解壓縮「${out.name}」至 ${destParent.absolutePath}")
+                reloadCurrentDirectory()
+            }.onFailure { err ->
+                showMessage("解壓縮失敗：${err.message ?: "密碼錯誤或權限不足"}")
+            }
+        }
+    }
+
+    // Legacy zip dialog compatibility
+    fun openZipInspectDialog(item: FileItem) {
+        openArchiveBrowser(item)
+    }
+
+    fun dismissZipExtractDialog() {
+        _uiState.update { it.copy(zipExtractState = null, archiveBrowserState = null) }
     }
 
     fun requestCompressToZip(items: List<FileItem>) {
@@ -795,7 +1452,7 @@ class AetherFilesViewModel(
         _uiState.update { it.copy(zipCompressItems = emptyList()) }
     }
 
-    fun compressItemsToZip(items: List<FileItem>, zipName: String) {
+    fun compressItemsToZip(items: List<FileItem>, zipName: String, password: String? = null) {
         val dest = resolveActionDestination()
         if (dest == null) {
             dismissZipCompressDialog()
@@ -803,20 +1460,229 @@ class AetherFilesViewModel(
             return
         }
         val (destParentUri, destSource) = dest
-
         dismissZipCompressDialog()
         exitSelectionMode()
         runCancellableOperation(
             onSuccessMessage = { "已建立壓縮檔「${zipName.removeSuffix(".zip")}.zip」" },
             action = { onProgress ->
-                fileRepository.compressToZip(items, destParentUri, destSource, zipName, onProgress)
-                    .getOrThrow()
+                fileRepository.compressToZipWithPassword(
+                    items = items,
+                    destParentUri = destParentUri,
+                    destSource = destSource,
+                    zipName = zipName,
+                    password = password?.takeIf { it.isNotEmpty() },
+                    onProgress = onProgress
+                ).getOrThrow()
                 items.size
             }
         )
     }
 
-    // Selection & Clipboard
+    fun extractZip(item: FileItem, targetFolderName: String) {
+        val dest = resolveActionDestination()
+        if (dest == null) {
+            dismissZipExtractDialog()
+            showMessage("請先開啟「所有檔案存取」或授權一個資料夾後再解壓縮")
+            return
+        }
+        val (destParentUri, destSource) = dest
+        dismissZipExtractDialog()
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已解壓縮 $count 個項目至「$targetFolderName」" },
+            action = { onProgress ->
+                fileRepository.extractZip(item, destParentUri, destSource, targetFolderName, onProgress)
+                    .getOrThrow()
+            }
+        )
+    }
+
+    // APK Inspector & Installer
+    fun openApkInspector(item: FileItem) {
+        _uiState.update { it.copy(apkInspectorState = ApkInspectorUiState(item = item, isLoading = true)) }
+        viewModelScope.launch {
+            val localFile = fileRepository.materializeToLocalFile(item, "apk_tmp").getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        apkInspectorState = ApkInspectorUiState(
+                            item = item,
+                            isLoading = false,
+                            errorMessage = err.message ?: "無法存取 APK 檔案"
+                        )
+                    )
+                }
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) { apkInspector.inspect(localFile) }
+            result.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        apkInspectorState = ApkInspectorUiState(
+                            item = item,
+                            inspection = info,
+                            isLoading = false
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        apkInspectorState = ApkInspectorUiState(
+                            item = item,
+                            isLoading = false,
+                            errorMessage = err.message ?: "APK 解析失敗，檔案可能已損壞"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissApkInspector() {
+        _uiState.update { it.copy(apkInspectorState = null) }
+    }
+
+    fun toggleSplitEntryRecommended(entryName: String) {
+        _uiState.update { state ->
+            val insp = state.apkInspectorState?.inspection ?: return@update state
+            val updatedSplits = insp.splitEntries.map {
+                if (it.entryName == entryName && !it.isBase) it.copy(recommended = !it.recommended) else it
+            }
+            state.copy(apkInspectorState = state.apkInspectorState.copy(inspection = insp.copy(splitEntries = updatedSplits)))
+        }
+    }
+
+    fun installInspectedApk(
+        usePrivilegedMode: PrivilegeMode? = null,
+        allowDowngrade: Boolean = false
+    ) {
+        val state = _uiState.value.apkInspectorState ?: return
+        val inspection = state.inspection ?: return
+        if (usePrivilegedMode == null || usePrivilegedMode == PrivilegeMode.NORMAL) {
+            if (!apkInstaller.canRequestPackageInstalls()) {
+                _uiState.update {
+                    it.copy(apkInspectorState = state.copy(needsUnknownSourcesPermission = true))
+                }
+                return
+            }
+        }
+        _uiState.update { it.copy(apkInspectorState = state.copy(isInstalling = true, installOutcome = null)) }
+        viewModelScope.launch {
+            val outcome = if (usePrivilegedMode != null && usePrivilegedMode != PrivilegeMode.NORMAL) {
+                apkInstaller.installViaPrivilegedShell(
+                    sourceFile = inspection.sourceFile,
+                    mode = usePrivilegedMode,
+                    allowDowngrade = allowDowngrade,
+                    selectedSplitEntries = inspection.splitEntries.takeIf { inspection.isSplitContainer }
+                )
+            } else {
+                apkInstaller.installViaSystemSession(
+                    sourceFile = inspection.sourceFile,
+                    selectedSplitEntries = inspection.splitEntries.takeIf { inspection.isSplitContainer }
+                )
+            }
+            _uiState.update {
+                it.copy(apkInspectorState = it.apkInspectorState?.copy(isInstalling = false, installOutcome = outcome))
+            }
+        }
+    }
+
+    fun openUnknownSourcesSettingsIntent(): Intent = apkInstaller.buildUnknownSourcesSettingsIntent()
+
+    fun buildLaunchInstalledAppIntent(packageName: String): Intent? = apkInstaller.buildLaunchAppIntent(packageName)
+
+    fun extractApkEntry(entryName: String, targetDirPath: String? = null) {
+        val inspection = _uiState.value.apkInspectorState?.inspection ?: return
+        val destParent = resolveExtractTargetFolder(targetDirPath)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    ArchiveEngine.extractSingleEntry(inspection.sourceFile, entryName, destParent)
+                }
+            }.onSuccess { out ->
+                showMessage("已解壓縮「${out.name}」至 ${destParent.absolutePath}")
+                reloadCurrentDirectory()
+            }.onFailure { err ->
+                showMessage("解壓縮失敗：${err.message}")
+            }
+        }
+    }
+
+    fun extractAllApkEntries(targetDirPath: String? = null) {
+        val inspection = _uiState.value.apkInspectorState?.inspection ?: return
+        val destParent = resolveExtractTargetFolder(targetDirPath)
+        val targetDir = File(destParent, inspection.sourceFile.nameWithoutExtension)
+        dismissApkInspector()
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已解壓縮 $count 個項目至「${targetDir.absolutePath}」" },
+            action = { onProgress ->
+                withContext(Dispatchers.IO) {
+                    ArchiveEngine.extractAll(inspection.sourceFile, targetDir) { name, done ->
+                        onProgress(OperationProgress(OperationType.ARCHIVE_EXTRACT, name, done, inspection.internalEntries.size))
+                    }
+                }
+            }
+        )
+    }
+
+    fun enqueueBatchApkInstall(items: List<FileItem>, privilegedMode: PrivilegeMode = PrivilegeMode.NORMAL) {
+        val apks = items.filter { !it.isDirectory && FileClassifier.isApkOrSplitContainer(it.name) }
+        if (apks.isEmpty()) {
+            showMessage("所選項目中沒有 APK／APKS／XAPK／APKM 檔案")
+            return
+        }
+        exitSelectionMode()
+        batchInstallJob?.cancel()
+        _uiState.update {
+            it.copy(
+                batchInstallQueue = apks.map { f ->
+                    BatchApkInstallItem(File(f.uri), f.name)
+                },
+                batchInstallDialogOpen = true,
+                isBatchInstalling = true
+            )
+        }
+        batchInstallJob = viewModelScope.launch {
+            apks.forEachIndexed { idx, fileItem ->
+                _uiState.update { state ->
+                    val q = state.batchInstallQueue.toMutableList()
+                    q[idx] = q[idx].copy(status = BatchInstallStatus.INSTALLING)
+                    state.copy(batchInstallQueue = q)
+                }
+                val localFile = fileRepository.materializeToLocalFile(fileItem, "batch_apk").getOrNull()
+                if (localFile == null) {
+                    updateBatchStatus(idx, BatchInstallStatus.FAILED, "無法讀取檔案")
+                    return@forEachIndexed
+                }
+                val outcome = if (privilegedMode != PrivilegeMode.NORMAL) {
+                    apkInstaller.installViaPrivilegedShell(localFile, privilegedMode)
+                } else {
+                    apkInstaller.installViaSystemSession(localFile)
+                }
+                when (outcome) {
+                    is ApkInstallOutcome.Success -> updateBatchStatus(idx, BatchInstallStatus.SUCCESS, outcome.message)
+                    is ApkInstallOutcome.Cancelled -> updateBatchStatus(idx, BatchInstallStatus.CANCELLED, "使用者已取消")
+                    is ApkInstallOutcome.Failure -> updateBatchStatus(idx, BatchInstallStatus.FAILED, outcome.reasonZh)
+                    ApkInstallOutcome.PendingUserAction -> updateBatchStatus(idx, BatchInstallStatus.PENDING, "等待系統確認")
+                }
+            }
+            _uiState.update { it.copy(isBatchInstalling = false) }
+        }
+    }
+
+    private fun updateBatchStatus(index: Int, status: BatchInstallStatus, message: String) {
+        _uiState.update { state ->
+            val q = state.batchInstallQueue.toMutableList()
+            if (index in q.indices) q[index] = q[index].copy(status = status, message = message)
+            state.copy(batchInstallQueue = q)
+        }
+    }
+
+    fun dismissBatchInstallDialog() {
+        batchInstallJob?.cancel()
+        _uiState.update { it.copy(batchInstallDialogOpen = false, isBatchInstalling = false) }
+    }
+
+    // Selection & clipboard & conflict resolution
     fun toggleSelectionMode() {
         _uiState.update { state ->
             val entering = !state.isSelectionMode
@@ -829,49 +1695,31 @@ class AetherFilesViewModel(
 
     fun startSelectionWith(itemId: String) {
         _uiState.update { state ->
-            state.copy(
-                isSelectionMode = true,
-                selectedIds = state.selectedIds + itemId
-            )
+            state.copy(isSelectionMode = true, selectedIds = state.selectedIds + itemId)
         }
     }
 
     fun toggleSelection(itemId: String) {
         _uiState.update { state ->
-            val updated = if (itemId in state.selectedIds) {
-                state.selectedIds - itemId
-            } else {
-                state.selectedIds + itemId
-            }
-            state.copy(
-                selectedIds = updated,
-                isSelectionMode = updated.isNotEmpty()
-            )
+            val updated = if (itemId in state.selectedIds) state.selectedIds - itemId else state.selectedIds + itemId
+            state.copy(selectedIds = updated, isSelectionMode = updated.isNotEmpty())
         }
     }
 
     fun selectAllVisible() {
         _uiState.update { state ->
             val visibleIds = when (state.activeTab) {
-                AppTab.BROWSE -> state.displayedItems.map { it.id }
+                AppTab.BROWSE -> (if (state.searchFilter.isRecursive) state.searchFilter.results else state.displayedItems).map { it.id }
                 AppTab.CATEGORY -> state.displayedCategoryItems.map { it.id }
                 AppTab.TRASH -> state.trashEntries.map { it.id }
-                AppTab.OVERVIEW -> emptyList()
+                AppTab.OVERVIEW, AppTab.TOOLS -> emptyList()
             }
-            state.copy(
-                isSelectionMode = visibleIds.isNotEmpty(),
-                selectedIds = visibleIds.toSet()
-            )
+            state.copy(isSelectionMode = visibleIds.isNotEmpty(), selectedIds = visibleIds.toSet())
         }
     }
 
     fun exitSelectionMode() {
-        _uiState.update {
-            it.copy(
-                isSelectionMode = false,
-                selectedIds = emptySet()
-            )
-        }
+        _uiState.update { it.copy(isSelectionMode = false, selectedIds = emptySet()) }
     }
 
     fun stageClipboard(items: List<FileItem>, isCut: Boolean) {
@@ -899,24 +1747,52 @@ class AetherFilesViewModel(
             return
         }
         _uiState.update { it.copy(clipboard = null) }
-        val verb = if (clipboard.isCut) "移動" else "複製"
+        executeCopyOrMoveWithConflictDialog(clipboard.items, destSeg.uri, destSeg.source, clipboard.isCut)
+    }
+
+    private fun executeCopyOrMoveWithConflictDialog(
+        items: List<FileItem>,
+        destParentUri: String,
+        destSource: StorageSource,
+        isMove: Boolean
+    ) {
+        val verb = if (isMove) "移動" else "複製"
         runCancellableOperation(
             onSuccessMessage = { count -> "已成功$verb $count 個項目" },
             action = { onProgress ->
-                fileRepository.copyOrMoveItems(
-                    items = clipboard.items,
-                    destParentUri = destSeg.uri,
-                    destSource = destSeg.source,
-                    isMove = clipboard.isCut,
-                    onProgress = onProgress
+                fileRepository.copyOrMoveItemsWithConflictPolicy(
+                    items = items,
+                    destParentUri = destParentUri,
+                    destSource = destSource,
+                    isMove = isMove,
+                    onProgress = onProgress,
+                    onConflict = { itemName ->
+                        val deferred = CompletableDeferred<ConflictDecision>()
+                        conflictDeferred = deferred
+                        _uiState.update { it.copy(conflictPrompt = ConflictPromptState(itemName)) }
+                        try {
+                            deferred.await()
+                        } finally {
+                            conflictDeferred = null
+                            _uiState.update { it.copy(conflictPrompt = null) }
+                        }
+                    }
                 ).getOrThrow()
             }
         )
     }
 
-    // Folder creation, rename, details, dialogs
+    fun resolveConflict(action: ConflictAction, applyToAll: Boolean) {
+        conflictDeferred?.complete(ConflictDecision(action, applyToAll))
+    }
+
+    // Create folder / file, rename, batch rename, details, hashes, chmod/chown
     fun openNewFolderDialog() {
-        _uiState.update { it.copy(newFolderDialogOpen = true) }
+        _uiState.update { it.copy(newFolderDialogOpen = true, createItemMode = CreateItemMode.FOLDER) }
+    }
+
+    fun openNewFileDialog() {
+        _uiState.update { it.copy(newFolderDialogOpen = true, createItemMode = CreateItemMode.FILE) }
     }
 
     fun dismissNewFolderDialog() {
@@ -932,9 +1808,20 @@ class AetherFilesViewModel(
                     showMessage("已建立資料夾「${name.trim()}」")
                     reloadCurrentDirectory()
                 }
-                .onFailure { err ->
-                    showMessage(err.message ?: "建立資料夾失敗")
+                .onFailure { err -> showMessage(err.message ?: "建立資料夾失敗") }
+        }
+    }
+
+    fun createFile(name: String) {
+        val seg = _uiState.value.currentSegment ?: return
+        dismissNewFolderDialog()
+        viewModelScope.launch {
+            fileRepository.createFile(seg.uri, seg.source, name)
+                .onSuccess {
+                    showMessage("已建立檔案「${name.trim()}」")
+                    reloadCurrentDirectory()
                 }
+                .onFailure { err -> showMessage(err.message ?: "建立檔案失敗") }
         }
     }
 
@@ -956,26 +1843,544 @@ class AetherFilesViewModel(
                     reloadCurrentDirectory()
                     refreshCategoriesAndStorage()
                 }
-                .onFailure { err ->
-                    showMessage(err.message ?: "重新命名失敗")
-                }
+                .onFailure { err -> showMessage(err.message ?: "重新命名失敗") }
         }
     }
 
+    fun requestBatchRename(items: List<FileItem>) {
+        if (items.size < 2) {
+            items.firstOrNull()?.let { requestRename(it) }
+            return
+        }
+        _uiState.update { it.copy(batchRenameTargets = items) }
+    }
+
+    fun dismissBatchRenameDialog() {
+        _uiState.update { it.copy(batchRenameTargets = emptyList()) }
+    }
+
+    fun executeBatchRename(items: List<FileItem>, rule: BatchRenameRule) {
+        dismissBatchRenameDialog()
+        exitSelectionMode()
+        val previews = BatchRenamer.preview(items.map { it.name }, rule)
+        if (previews.any { it.isInvalid || it.isDuplicate }) {
+            showMessage("批次重新命名包含無效或重複名稱，已取消")
+            return
+        }
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已批次重新命名 $count 個項目" },
+            action = { onProgress ->
+                var done = 0
+                items.forEachIndexed { idx, item ->
+                    val newName = previews[idx].newName
+                    if (newName != item.name) {
+                        onProgress(OperationProgress(OperationType.BATCH_RENAME, item.name, done, items.size))
+                        fileRepository.renameItem(item, newName).getOrThrow()
+                        done++
+                    }
+                }
+                done
+            }
+        )
+    }
+
     fun openDetailsDialog(item: FileItem) {
-        _uiState.update { it.copy(detailsTarget = item) }
+        hashJob?.cancel()
+        _uiState.update { it.copy(detailsTarget = item, detailsHashes = null, isComputingHashes = false) }
+    }
+
+    fun computeDetailsHashes(item: FileItem) {
+        hashJob?.cancel()
+        _uiState.update { it.copy(isComputingHashes = true) }
+        hashJob = viewModelScope.launch {
+            val hashes = runCatching {
+                val local = fileRepository.materializeToLocalFile(item, "hash_tmp").getOrThrow()
+                withContext(Dispatchers.IO) { HashUtils.computeFileHashes(local) }
+            }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    isComputingHashes = false,
+                    detailsHashes = hashes,
+                    snackbarMessage = if (hashes == null) "無法計算檔案雜湊值" else null
+                )
+            }
+        }
+    }
+
+    fun chmodItem(item: FileItem, perms: String) {
+        val mode = if (item.source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+        viewModelScope.launch {
+            privilegedFileSystem.chmod(item.uri, perms, mode)
+                .onSuccess {
+                    showMessage("已修改權限為 $perms")
+                    reloadCurrentDirectory()
+                }
+                .onFailure { showMessage("chmod 失敗：${it.message}") }
+        }
+    }
+
+    fun chownItem(item: FileItem, ownerSpec: String) {
+        val mode = if (item.source == StorageSource.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+        viewModelScope.launch {
+            privilegedFileSystem.chown(item.uri, ownerSpec, mode)
+                .onSuccess {
+                    showMessage("已修改擁有者為 $ownerSpec")
+                    reloadCurrentDirectory()
+                }
+                .onFailure { showMessage("chown 失敗：${it.message}") }
+        }
     }
 
     fun dismissDetailsDialog() {
-        _uiState.update { it.copy(detailsTarget = null) }
+        hashJob?.cancel()
+        _uiState.update { it.copy(detailsTarget = null, detailsHashes = null, isComputingHashes = false) }
     }
 
     fun openSettingsDialog() {
+        refreshPrivilegedStatuses()
         _uiState.update { it.copy(settingsDialogOpen = true) }
     }
 
     fun dismissSettingsDialog() {
         _uiState.update { it.copy(settingsDialogOpen = false) }
+    }
+
+    // Installed Apps Manager
+    fun loadInstalledApps(includeSystem: Boolean) {
+        _uiState.update {
+            it.copy(installedAppsState = it.installedAppsState.copy(includeSystem = includeSystem, isLoading = true, errorMessage = null))
+        }
+        viewModelScope.launch {
+            runCatching { installedAppManager.loadInstalledApps(includeSystem) }
+                .onSuccess { list ->
+                    _uiState.update {
+                        it.copy(installedAppsState = it.installedAppsState.copy(apps = list, isLoading = false))
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            installedAppsState = it.installedAppsState.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "讀取已安裝 App 失敗"
+                            )
+                        )
+                    }
+                }
+        }
+    }
+
+    fun updateAppSearchQuery(query: String) {
+        _uiState.update { it.copy(installedAppsState = it.installedAppsState.copy(searchQuery = query)) }
+    }
+
+    fun setAppSortField(field: AppSortField) {
+        _uiState.update { it.copy(installedAppsState = it.installedAppsState.copy(sortField = field)) }
+    }
+
+    fun selectInstalledApp(app: InstalledAppInfo?) {
+        _uiState.update { it.copy(installedAppsState = it.installedAppsState.copy(selectedApp = app)) }
+    }
+
+    fun extractInstalledAppApk(app: InstalledAppInfo) {
+        val destDir = fileRepository.resolveFallbackOutputDir("APK備份")
+        runCancellableOperation(
+            onSuccessMessage = { "已備份 ${app.label} 至 ${destDir.absolutePath}" },
+            action = { onProgress ->
+                onProgress(OperationProgress(OperationType.APK_EXTRACT, app.label, 0, 1))
+                installedAppManager.extractApk(app, destDir).getOrThrow()
+                onProgress(OperationProgress(OperationType.APK_EXTRACT, app.label, 1, 1))
+                1
+            }
+        )
+    }
+
+    fun buildUninstallIntent(packageName: String): Intent = installedAppManager.buildUninstallIntent(packageName)
+
+    fun buildAppInfoIntent(packageName: String): Intent = installedAppManager.buildAppInfoIntent(packageName)
+
+    fun setInstalledAppEnabled(app: InstalledAppInfo, enabled: Boolean) {
+        val mode = _uiState.value.activePrivilegeMode
+        viewModelScope.launch {
+            installedAppManager.setAppEnabled(app.packageName, enabled, mode)
+                .onSuccess {
+                    showMessage(it)
+                    loadInstalledApps(_uiState.value.installedAppsState.includeSystem)
+                }
+                .onFailure { showMessage(it.message ?: "操作失敗") }
+        }
+    }
+
+    fun forceStopApp(app: InstalledAppInfo) {
+        val mode = _uiState.value.activePrivilegeMode
+        viewModelScope.launch {
+            installedAppManager.forceStop(app.packageName, mode)
+                .onSuccess { showMessage(it) }
+                .onFailure { showMessage(it.message ?: "強制停止失敗") }
+        }
+    }
+
+    fun clearAppCache(app: InstalledAppInfo) {
+        val mode = _uiState.value.activePrivilegeMode
+        viewModelScope.launch {
+            installedAppManager.clearCache(app.packageName, mode)
+                .onSuccess { showMessage(it) }
+                .onFailure { showMessage(it.message ?: "清除快取失敗") }
+        }
+    }
+
+    fun clearAppData(app: InstalledAppInfo) {
+        val mode = _uiState.value.activePrivilegeMode
+        viewModelScope.launch {
+            installedAppManager.clearData(app.packageName, mode)
+                .onSuccess { showMessage(it) }
+                .onFailure { showMessage(it.message ?: "清除資料失敗") }
+        }
+    }
+
+    // Storage Analyzer
+    fun setLargeFileThresholdMb(mb: Int) {
+        _uiState.update { it.copy(analyzerState = it.analyzerState.copy(largeFileThresholdMb = mb.coerceIn(1, 2048))) }
+    }
+
+    fun startStorageAnalysis() {
+        val rootPath = _uiState.value.volumeRoots.firstOrNull()?.uri ?: "/storage/emulated/0"
+        val thresholdBytes = _uiState.value.analyzerState.largeFileThresholdMb * 1024L * 1024L
+        analyzerJob?.cancel()
+        _uiState.update {
+            it.copy(analyzerState = it.analyzerState.copy(isScanning = true, scannedFiles = 0, currentPath = rootPath, errorMessage = null))
+        }
+        analyzerJob = viewModelScope.launch {
+            try {
+                val report = withContext(Dispatchers.IO) {
+                    StorageAnalyzer.analyze(
+                        rootDir = File(rootPath),
+                        largeFileThresholdBytes = thresholdBytes,
+                        onProgress = { count, path ->
+                            _uiState.update {
+                                it.copy(analyzerState = it.analyzerState.copy(scannedFiles = count, currentPath = path))
+                            }
+                        }
+                    )
+                }
+                _uiState.update {
+                    it.copy(analyzerState = it.analyzerState.copy(isScanning = false, report = report))
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(analyzerState = it.analyzerState.copy(isScanning = false)) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(analyzerState = it.analyzerState.copy(isScanning = false, errorMessage = e.message ?: "分析失敗"))
+                }
+            }
+        }
+    }
+
+    fun cancelStorageAnalysis() {
+        analyzerJob?.cancel()
+        _uiState.update { it.copy(analyzerState = it.analyzerState.copy(isScanning = false)) }
+    }
+
+    fun deleteDuplicateFiles(files: List<File>) {
+        if (files.isEmpty()) return
+        val items = files.map { f ->
+            val mime = FileClassifier.mimeTypeFor(f.name)
+            FileItem(
+                id = "local:${f.absolutePath}",
+                name = f.name,
+                uri = f.absolutePath,
+                parentUri = f.parent.orEmpty(),
+                displayPath = f.absolutePath,
+                isDirectory = false,
+                sizeBytes = f.length(),
+                lastModifiedMillis = f.lastModified(),
+                mimeType = mime,
+                category = FileClassifier.classify(f.name, mime, false),
+                source = StorageSource.LOCAL_FILE
+            )
+        }
+        requestMoveToTrash(items)
+    }
+
+    // LAN File Server
+    fun startLanServer(config: LanServerConfig) {
+        LanServerService.start(getApplication(), config)
+    }
+
+    fun stopLanServer() {
+        LanServerService.stop(getApplication())
+    }
+
+    // Encrypted Vault
+    fun refreshVaultMeta() {
+        val init = runCatching { vaultRepository.isInitialized() }.getOrDefault(false)
+        val bio = if (init) runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false) else false
+        val entries = if (_uiState.value.vaultState.isUnlocked) {
+            runCatching { vaultRepository.listEntries() }.getOrDefault(emptyList())
+        } else emptyList()
+        _uiState.update {
+            it.copy(vaultState = it.vaultState.copy(isInitialized = init, biometricEnabled = bio, entries = entries))
+        }
+    }
+
+    fun setupVaultPin(pin: String, enableBiometric: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { vaultRepository.setupPin(pin, enableBiometric) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            vaultState = VaultUiState(
+                                isInitialized = true,
+                                isUnlocked = true,
+                                biometricEnabled = enableBiometric,
+                                entries = emptyList()
+                            ),
+                            snackbarMessage = "加密保險箱已建立（請牢記 PIN，遺失無法復原）"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(vaultState = it.vaultState.copy(errorMessage = err.message)) }
+                }
+        }
+    }
+
+    fun unlockVaultWithPin(pin: String) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { vaultRepository.verifyPin(pin) }
+            if (ok) {
+                unlockVaultInternal()
+            } else {
+                _uiState.update { it.copy(vaultState = it.vaultState.copy(errorMessage = "PIN 碼錯誤，請重試")) }
+            }
+        }
+    }
+
+    fun unlockVaultWithBiometricSuccess() {
+        unlockVaultInternal()
+    }
+
+    private fun unlockVaultInternal() {
+        val entries = runCatching { vaultRepository.listEntries() }.getOrDefault(emptyList())
+        val bio = runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false)
+        _uiState.update {
+            it.copy(
+                vaultState = it.vaultState.copy(
+                    isInitialized = true,
+                    isUnlocked = true,
+                    biometricEnabled = bio,
+                    entries = entries,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun lockVault() {
+        vaultRepository.purgeTempPreviewFiles()
+        _uiState.update {
+            it.copy(
+                vaultState = it.vaultState.copy(isUnlocked = false, entries = emptyList(), errorMessage = null)
+            )
+        }
+    }
+
+    fun setVaultBiometricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { vaultRepository.setBiometricEnabled(enabled) }
+            _uiState.update { it.copy(vaultState = it.vaultState.copy(biometricEnabled = enabled)) }
+        }
+    }
+
+    fun importFilesToVault(items: List<FileItem>, deleteOriginal: Boolean) {
+        if (items.isEmpty()) return
+        if (!_uiState.value.vaultState.isInitialized) {
+            showMessage("請先前往「工具 → 加密保險箱」建立 PIN 碼後再移入檔案")
+            return
+        }
+        exitSelectionMode()
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已加密移入 $count 個檔案至保險箱" },
+            action = { onProgress ->
+                var done = 0
+                for (item in items.filter { !it.isDirectory }) {
+                    onProgress(OperationProgress(OperationType.VAULT_IMPORT, item.name, done, items.size))
+                    val local = fileRepository.materializeToLocalFile(item, "vault_import_tmp").getOrThrow()
+                    withContext(Dispatchers.IO) {
+                        vaultRepository.importFile(local, deleteOriginal && item.source == StorageSource.LOCAL_FILE).getOrThrow()
+                    }
+                    done++
+                }
+                refreshVaultMeta()
+                done
+            }
+        )
+    }
+
+    fun exportVaultEntry(entry: VaultEntry, removeFromVault: Boolean) {
+        val destDir = fileRepository.resolveFallbackOutputDir("保險箱匯出")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { vaultRepository.exportEntry(entry, destDir, removeFromVault) }
+                .onSuccess { out ->
+                    refreshVaultMeta()
+                    showMessage("已解密匯出至「${out.absolutePath}」")
+                }
+                .onFailure { err -> showMessage("匯出失敗：${err.message}") }
+        }
+    }
+
+    fun previewVaultEntry(entry: VaultEntry) {
+        viewModelScope.launch {
+            val tempFile = withContext(Dispatchers.IO) { vaultRepository.decryptForPreview(entry) }
+                .getOrElse { err ->
+                    showMessage("解密預覽失敗：${err.message}")
+                    return@launch
+                }
+            val item = FileItem(
+                id = "vault:${entry.id}",
+                name = entry.originalName,
+                uri = tempFile.absolutePath,
+                parentUri = tempFile.parent.orEmpty(),
+                displayPath = "保險箱/${entry.originalName}",
+                isDirectory = false,
+                sizeBytes = tempFile.length(),
+                lastModifiedMillis = entry.addedAtMillis,
+                mimeType = entry.mimeType,
+                category = FileClassifier.classify(entry.originalName, entry.mimeType, false),
+                source = StorageSource.LOCAL_FILE
+            )
+            openFile(item)
+        }
+    }
+
+    fun deleteVaultEntry(entry: VaultEntry) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { vaultRepository.deleteEntry(entry) }
+            refreshVaultMeta()
+            showMessage("已從保險箱移除「${entry.originalName}」")
+        }
+    }
+
+    // Built-in Terminal
+    fun initTerminalInCurrentFolder() {
+        val cwd = _uiState.value.currentSegment?.takeIf {
+            it.source == StorageSource.LOCAL_FILE || it.source == StorageSource.SHIZUKU || it.source == StorageSource.ROOT
+        }?.uri ?: "/storage/emulated/0"
+        val mode = _uiState.value.activePrivilegeMode
+        _uiState.update { state ->
+            val intro = if (state.terminalState.lines.isEmpty()) {
+                listOf(TerminalLine("AetherFiles 內建終端機（身分：${mode.badgeZh}，目錄：$cwd）"))
+            } else state.terminalState.lines
+            state.copy(terminalState = state.terminalState.copy(cwd = cwd, mode = mode, lines = intro))
+        }
+    }
+
+    fun setTerminalMode(mode: PrivilegeMode) {
+        if (mode == PrivilegeMode.SHIZUKU && _uiState.value.shizukuStatus != ShizukuStatus.AUTHORIZED) {
+            showMessage("Shizuku 尚未授權")
+            return
+        }
+        if (mode == PrivilegeMode.ROOT && _uiState.value.rootStatus != RootStatus.AUTHORIZED) {
+            showMessage("Root 尚未授權")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                terminalState = it.terminalState.copy(
+                    mode = mode,
+                    lines = it.terminalState.lines + TerminalLine("已切換終端機身分為：${mode.badgeZh}")
+                )
+            )
+        }
+    }
+
+    fun submitTerminalCommand(rawCommand: String, confirmedDangerous: Boolean = false) {
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty()) return
+        if (!confirmedDangerous) {
+            val match = DangerousCommandDetector.analyze(cmd)
+            if (match.isDangerous) {
+                _uiState.update {
+                    it.copy(
+                        terminalState = it.terminalState.copy(
+                            pendingDangerousCommand = cmd,
+                            pendingDangerousReason = match.reason
+                        )
+                    )
+                }
+                return
+            }
+        }
+        _uiState.update {
+            it.copy(
+                terminalState = it.terminalState.copy(
+                    pendingDangerousCommand = null,
+                    pendingDangerousReason = null,
+                    isRunning = true,
+                    history = (listOf(cmd) + it.terminalState.history.filterNot { h -> h == cmd }).take(50),
+                    lines = (it.terminalState.lines + TerminalLine("${it.terminalState.cwd} $ $cmd", isCommand = true)).takeLast(400)
+                )
+            )
+        }
+
+        val currentCwd = _uiState.value.terminalState.cwd
+        val currentMode = _uiState.value.terminalState.mode
+
+        if (cmd.startsWith("cd ")) {
+            val target = cmd.removePrefix("cd ").trim().removeSurrounding("\"").removeSurrounding("'")
+            val nextDir = if (target.startsWith("/")) target else "$currentCwd/$target"
+            _uiState.update {
+                it.copy(
+                    terminalState = it.terminalState.copy(
+                        cwd = nextDir.replace("//", "/"),
+                        isRunning = false
+                    )
+                )
+            }
+            return
+        }
+
+        terminalJob?.cancel()
+        terminalJob = viewModelScope.launch {
+            val res = shellManager.exec(cmd, currentCwd, currentMode)
+            val newLines = mutableListOf<TerminalLine>()
+            if (res.stdout.isNotBlank()) newLines.add(TerminalLine(res.stdout.trimEnd()))
+            if (res.stderr.isNotBlank()) newLines.add(TerminalLine(res.stderr.trimEnd(), isError = true))
+            if (res.stdout.isBlank() && res.stderr.isBlank() && !res.isSuccess) {
+                newLines.add(TerminalLine("Exit code: ${res.exitCode}", isError = true))
+            }
+            _uiState.update {
+                it.copy(
+                    terminalState = it.terminalState.copy(
+                        isRunning = false,
+                        lines = (it.terminalState.lines + newLines).takeLast(400)
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissDangerousCommandDialog() {
+        _uiState.update {
+            it.copy(terminalState = it.terminalState.copy(pendingDangerousCommand = null, pendingDangerousReason = null))
+        }
+    }
+
+    fun interruptTerminalCommand() {
+        shellManager.interruptCurrentCommand()
+        terminalJob?.cancel()
+        _uiState.update {
+            it.copy(
+                terminalState = it.terminalState.copy(
+                    isRunning = false,
+                    lines = it.terminalState.lines + TerminalLine("^C（已中斷執行）", isError = true)
+                )
+            )
+        }
+    }
+
+    fun clearTerminalOutput() {
+        _uiState.update { it.copy(terminalState = it.terminalState.copy(lines = emptyList())) }
     }
 
     // In-App Auto-Update (GitHub Releases, strictly verified before install)
@@ -1017,7 +2422,6 @@ class AetherFilesViewModel(
                     }
                 }
                 is UpdateCheckResult.Failed -> {
-                    // Startup auto-check failures stay silent so offline browsing is never interrupted
                     _uiState.update { it.copy(updateState = it.updateState.copy(isChecking = false)) }
                 }
             }
@@ -1026,9 +2430,7 @@ class AetherFilesViewModel(
 
     fun setAutoCheckUpdates(enabled: Boolean) {
         _uiState.update { it.copy(autoCheckUpdates = enabled) }
-        viewModelScope.launch {
-            runCatching { preferencesRepository.setAutoCheckUpdates(enabled) }
-        }
+        viewModelScope.launch { runCatching { preferencesRepository.setAutoCheckUpdates(enabled) } }
     }
 
     fun checkForUpdatesManually() {
@@ -1095,21 +2497,14 @@ class AetherFilesViewModel(
     fun openUpdateDialog() {
         if (_uiState.value.updateState.availableRelease != null) {
             _uiState.update {
-                it.copy(
-                    updateState = it.updateState.copy(
-                        showUpdateDialog = true,
-                        installErrorMessage = null
-                    )
-                )
+                it.copy(updateState = it.updateState.copy(showUpdateDialog = true, installErrorMessage = null))
             }
         }
     }
 
     fun dismissUpdateDialog() {
         val progress = _uiState.value.updateState.downloadProgress
-        if (progress is UpdateDownloadProgress.Downloading || progress is UpdateDownloadProgress.Verifying) {
-            return
-        }
+        if (progress is UpdateDownloadProgress.Downloading || progress is UpdateDownloadProgress.Verifying) return
         _uiState.update {
             it.copy(
                 updateState = it.updateState.copy(
@@ -1123,17 +2518,13 @@ class AetherFilesViewModel(
     }
 
     fun dismissUpdateBanner() {
-        _uiState.update {
-            it.copy(updateState = it.updateState.copy(bannerDismissed = true))
-        }
+        _uiState.update { it.copy(updateState = it.updateState.copy(bannerDismissed = true)) }
     }
 
     fun startUpdateDownloadAndInstall() {
         val release = _uiState.value.updateState.availableRelease ?: return
         val progress = _uiState.value.updateState.downloadProgress
-        if (progress is UpdateDownloadProgress.Downloading || progress is UpdateDownloadProgress.Verifying) {
-            return
-        }
+        if (progress is UpdateDownloadProgress.Downloading || progress is UpdateDownloadProgress.Verifying) return
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
             _uiState.update {
@@ -1152,9 +2543,7 @@ class AetherFilesViewModel(
                     release = release,
                     currentVersionCode = currentVersionCode,
                     onProgress = { p ->
-                        _uiState.update {
-                            it.copy(updateState = it.updateState.copy(downloadProgress = p))
-                        }
+                        _uiState.update { it.copy(updateState = it.updateState.copy(downloadProgress = p)) }
                     }
                 )
                 when (finalState) {
@@ -1184,12 +2573,7 @@ class AetherFilesViewModel(
                 }
             } catch (_: CancellationException) {
                 _uiState.update {
-                    it.copy(
-                        updateState = it.updateState.copy(
-                            downloadProgress = null,
-                            installErrorMessage = null
-                        )
-                    )
+                    it.copy(updateState = it.updateState.copy(downloadProgress = null, installErrorMessage = null))
                 }
             } finally {
                 updateDownloadJob = null
@@ -1201,12 +2585,7 @@ class AetherFilesViewModel(
         updateDownloadJob?.cancel()
         updateDownloadJob = null
         _uiState.update {
-            it.copy(
-                updateState = it.updateState.copy(
-                    downloadProgress = null,
-                    installErrorMessage = null
-                )
-            )
+            it.copy(updateState = it.updateState.copy(downloadProgress = null, installErrorMessage = null))
         }
     }
 
@@ -1214,18 +2593,12 @@ class AetherFilesViewModel(
         val apkPath = _uiState.value.updateState.verifiedApkPath ?: return
         if (!appUpdater.canRequestPackageInstalls()) {
             _uiState.update {
-                it.copy(
-                    updateState = it.updateState.copy(
-                        needsInstallPermission = true,
-                        installErrorMessage = null
-                    )
-                )
+                it.copy(updateState = it.updateState.copy(needsInstallPermission = true, installErrorMessage = null))
             }
             return
         }
         val launchRes = appUpdater.launchInstaller(apkPath)
         if (launchRes.success) {
-            // Dismiss dialog cleanly so cancelling the system installer produces no error or repeated popup
             _uiState.update {
                 it.copy(
                     updateState = it.updateState.copy(
@@ -1239,41 +2612,51 @@ class AetherFilesViewModel(
             }
         } else {
             _uiState.update {
-                it.copy(
-                    updateState = it.updateState.copy(
-                        needsInstallPermission = false,
-                        installErrorMessage = launchRes.errorMessage
-                    )
-                )
+                it.copy(updateState = it.updateState.copy(needsInstallPermission = false, installErrorMessage = launchRes.errorMessage))
             }
         }
     }
 
     fun openInstallPermissionSettings() {
-        _uiState.update {
-            it.copy(updateState = it.updateState.copy(awaitingInstallPermission = true))
-        }
+        _uiState.update { it.copy(updateState = it.updateState.copy(awaitingInstallPermission = true)) }
         val res = appUpdater.openUnknownSourcesSettings()
         if (!res.success) {
             _uiState.update {
-                it.copy(
-                    updateState = it.updateState.copy(
-                        awaitingInstallPermission = false,
-                        installErrorMessage = res.errorMessage
-                    )
-                )
+                it.copy(updateState = it.updateState.copy(awaitingInstallPermission = false, installErrorMessage = res.errorMessage))
             }
         }
     }
 
-    // Delete (always confirm -> 30-day Recycle Bin)
+    // Delete (Recycle Bin for normal/SAF; extra double-confirm for Shizuku/Root)
     fun requestMoveToTrash(items: List<FileItem>) {
         if (items.isEmpty()) return
-        _uiState.update { it.copy(deleteConfirmItems = items) }
+        val hasPrivileged = items.any { it.source == StorageSource.SHIZUKU || it.source == StorageSource.ROOT }
+        if (hasPrivileged) {
+            _uiState.update { it.copy(systemDeleteConfirmItems = items) }
+        } else {
+            _uiState.update { it.copy(deleteConfirmItems = items) }
+        }
     }
 
     fun dismissDeleteConfirmDialog() {
         _uiState.update { it.copy(deleteConfirmItems = emptyList()) }
+    }
+
+    fun dismissSystemDeleteConfirmDialog() {
+        _uiState.update { it.copy(systemDeleteConfirmItems = emptyList()) }
+    }
+
+    fun confirmSystemDelete() {
+        val targets = _uiState.value.systemDeleteConfirmItems
+        if (targets.isEmpty()) return
+        dismissSystemDeleteConfirmDialog()
+        exitSelectionMode()
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已刪除 $count 個特權目錄項目" },
+            action = { onProgress ->
+                fileRepository.deletePrivilegedItems(targets, onProgress).getOrThrow()
+            }
+        )
     }
 
     fun confirmMoveToTrash() {
@@ -1337,9 +2720,7 @@ class AetherFilesViewModel(
         dismissEmptyTrashConfirm()
         exitSelectionMode()
         viewModelScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                fileRepository.trashRepository.emptyTrash()
-            }
+            val count = withContext(Dispatchers.IO) { fileRepository.trashRepository.emptyTrash() }
             refreshTrash()
             showMessage("已清空回收區（共永久刪除 $count 個項目）")
         }
@@ -1348,17 +2729,13 @@ class AetherFilesViewModel(
     fun cancelCurrentOperation() {
         activeOperationJob?.cancel()
         activeOperationJob = null
-        _uiState.update {
-            it.copy(
-                operationProgress = null,
-                snackbarMessage = "操作已取消"
-            )
-        }
+        _uiState.update { it.copy(operationProgress = null, snackbarMessage = "操作已取消") }
         reloadCurrentDirectory()
         refreshTrash()
     }
 
     fun refreshAll() {
+        refreshPrivilegedStatuses()
         reloadCurrentDirectory()
         refreshTrash()
         refreshCategoriesAndStorage()
@@ -1372,6 +2749,25 @@ class AetherFilesViewModel(
         _uiState.update { it.copy(startupWarningMessage = null) }
     }
 
+    private fun resolveActionDestination(): Pair<String, StorageSource>? {
+        val state = _uiState.value
+        val currentSeg = state.currentSegment
+        if (state.activeTab == AppTab.BROWSE && currentSeg != null) {
+            return currentSeg.uri to currentSeg.source
+        }
+        val fallbackRoot = state.activeRoot ?: state.allAvailableRoots.firstOrNull()
+        return fallbackRoot?.let { it.uri to it.source }
+    }
+
+    private fun resolveLocalActionFolder(): File {
+        val seg = _uiState.value.currentSegment
+        if (seg != null && seg.source == StorageSource.LOCAL_FILE) {
+            val dir = File(seg.uri)
+            if (dir.exists() && dir.canWrite()) return dir
+        }
+        return fileRepository.resolveFallbackOutputDir("已解壓縮")
+    }
+
     private fun appendStartupWarning(message: String) {
         _uiState.update { state ->
             val current = state.startupWarningMessage
@@ -1380,10 +2776,7 @@ class AetherFilesViewModel(
                 current.contains(message) -> current
                 else -> "$current；$message"
             }
-            state.copy(
-                startupWarningMessage = updated,
-                snackbarMessage = state.snackbarMessage ?: message
-            )
+            state.copy(startupWarningMessage = updated, snackbarMessage = state.snackbarMessage ?: message)
         }
     }
 
@@ -1402,30 +2795,17 @@ class AetherFilesViewModel(
                     _uiState.update { it.copy(operationProgress = progress) }
                 }
                 _uiState.update {
-                    it.copy(
-                        operationProgress = null,
-                        snackbarMessage = onSuccessMessage(resultCount)
-                    )
+                    it.copy(operationProgress = null, snackbarMessage = onSuccessMessage(resultCount))
                 }
                 reloadCurrentDirectory()
                 refreshTrash()
                 refreshCategoriesAndStorage()
             } catch (_: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        operationProgress = null,
-                        snackbarMessage = "操作已取消"
-                    )
-                }
+                _uiState.update { it.copy(operationProgress = null, snackbarMessage = "操作已取消") }
                 reloadCurrentDirectory()
                 refreshTrash()
             } catch (err: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        operationProgress = null,
-                        snackbarMessage = err.message ?: "操作發生錯誤"
-                    )
-                }
+                _uiState.update { it.copy(operationProgress = null, snackbarMessage = err.message ?: "操作發生錯誤") }
                 reloadCurrentDirectory()
                 refreshTrash()
             } finally {
@@ -1447,15 +2827,18 @@ class AetherFilesViewModel(
                     isLoadingBrowse = true,
                     breadcrumbs = resetTo,
                     currentDirectoryRestriction = null,
-                    isCurrentDirectoryUnreadable = false
+                    isCurrentDirectoryUnreadable = false,
+                    currentDirectoryError = null
                 )
             }
-            val result = runCatching { fileRepository.listDirectoryDetailed(uri, source, displayPath) }
+            val result = runCatching {
+                fileRepository.listDirectoryDetailed(uri, source, displayPath, _uiState.value.showHiddenFiles)
+            }
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
             val detailed = result.getOrElse {
                 appendStartupWarning("無法載入資料夾「$displayPath」，已顯示空白清單")
-                com.aether.files.data.DirectoryListResult(items = emptyList(), isUnreadable = true)
+                DirectoryListResult(items = emptyList(), isUnreadable = true, errorMessage = it.message)
             }
             _uiState.update { state ->
                 state.copy(
@@ -1463,6 +2846,7 @@ class AetherFilesViewModel(
                     currentItems = detailed.items,
                     currentDirectoryRestriction = detailed.restriction,
                     isCurrentDirectoryUnreadable = detailed.isUnreadable,
+                    currentDirectoryError = detailed.errorMessage,
                     displayedItems = computeDisplayedItems(
                         detailed.items,
                         state.searchQuery,
@@ -1479,6 +2863,17 @@ class AetherFilesViewModel(
         val seg = state.currentSegment ?: return
         val displayPath = state.breadcrumbs.joinToString("/") { it.label }
         loadDirectory(seg.uri, seg.source, displayPath, resetTo = state.breadcrumbs)
+        if (state.dualPaneEnabled) {
+            val sec = state.secondaryPane.currentSegment
+            if (sec != null) {
+                loadSecondaryDirectory(
+                    sec.uri,
+                    sec.source,
+                    state.secondaryPane.breadcrumbs.joinToString("/") { it.label },
+                    state.secondaryPane.breadcrumbs
+                )
+            }
+        }
     }
 
     private fun refreshTrash() {
@@ -1488,9 +2883,7 @@ class AetherFilesViewModel(
             }
             val purgeErr = purgeResult.exceptionOrNull()
             if (purgeErr is CancellationException) throw purgeErr
-            if (purgeResult.isFailure) {
-                appendStartupWarning("無法自動清理逾期回收區項目")
-            }
+            if (purgeResult.isFailure) appendStartupWarning("無法自動清理逾期回收區項目")
 
             val listResult = withContext(Dispatchers.IO) {
                 runCatching { fileRepository.trashRepository.listEntries() }
@@ -1531,11 +2924,7 @@ class AetherFilesViewModel(
             }
 
             _uiState.update {
-                it.copy(
-                    isScanningCategories = false,
-                    categoryFiles = scanned,
-                    storageSummary = summary
-                )
+                it.copy(isScanningCategories = false, categoryFiles = scanned, storageSummary = summary)
             }
         }
     }
@@ -1543,7 +2932,7 @@ class AetherFilesViewModel(
     fun selectedFileItems(): List<FileItem> {
         val state = _uiState.value
         val pool = when (state.activeTab) {
-            AppTab.BROWSE -> state.currentItems
+            AppTab.BROWSE -> if (state.searchFilter.isRecursive) state.searchFilter.results else state.currentItems
             AppTab.CATEGORY -> state.categoryFiles[state.selectedCategory].orEmpty()
             else -> emptyList()
         }
@@ -1558,19 +2947,16 @@ class AetherFilesViewModel(
     fun handleBackPress(): Boolean {
         val state = _uiState.value
         return when {
-            state.imagePreviewItem != null -> {
-                dismissImagePreview(); true
-            }
-            state.textPreviewState != null -> {
-                dismissTextPreview(); true
-            }
-            state.isSelectionMode -> {
-                exitSelectionMode(); true
-            }
+            state.imagePreviewItem != null -> { dismissImagePreview(); true }
+            state.mediaPlayerState != null -> { dismissMediaPlayer(); true }
+            state.pdfViewerState != null -> { dismissPdfViewer(); true }
+            state.textPreviewState != null -> { dismissTextPreview(); true }
+            state.apkInspectorState != null -> { dismissApkInspector(); true }
+            state.archiveBrowserState != null -> { dismissArchiveBrowser(); true }
+            state.activeToolScreen != null -> { closeToolScreen(); true }
+            state.isSelectionMode -> { exitSelectionMode(); true }
             state.activeTab == AppTab.BROWSE && navigateUpDirectory() -> true
-            state.activeTab != AppTab.OVERVIEW -> {
-                selectTab(AppTab.OVERVIEW); true
-            }
+            state.activeTab != AppTab.OVERVIEW -> { selectTab(AppTab.OVERVIEW); true }
             else -> false
         }
     }

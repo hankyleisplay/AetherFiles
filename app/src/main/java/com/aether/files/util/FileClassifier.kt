@@ -16,7 +16,10 @@ object FileClassifier {
     private val audioExtensions = setOf(
         "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "alac", "aiff", "mid", "midi"
     )
-    private val apkExtensions = setOf("apk", "apks", "xapk")
+    private val apkExtensions = setOf("apk", "apks", "xapk", "apkm")
+    private val supportedArchiveExtensions = setOf(
+        "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "7z"
+    )
     private val archiveExtensions = setOf(
         "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "tbz2", "lz4", "zst"
     )
@@ -136,7 +139,7 @@ object FileClassifier {
             "wma" -> "audio/x-ms-wma"
             "aiff" -> "audio/aiff"
             "mid", "midi" -> "audio/midi"
-            "apk", "apks", "xapk" -> "application/vnd.android.package-archive"
+            "apk", "apks", "xapk", "apkm" -> "application/vnd.android.package-archive"
             "zip" -> "application/zip"
             "rar" -> "application/vnd.rar"
             "7z" -> "application/x-7z-compressed"
@@ -193,5 +196,49 @@ object FileClassifier {
         if (ext == "zip") return true
         val normalizedMime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
         return normalizedMime in setOf("application/zip", "application/x-zip-compressed")
+    }
+
+    fun isApkOrSplitContainer(fileName: String): Boolean {
+        return extensionOf(fileName) in apkExtensions
+    }
+
+    fun isSplitApkContainer(fileName: String): Boolean {
+        return extensionOf(fileName) in setOf("apks", "xapk", "apkm")
+    }
+
+    fun isPdf(fileName: String, mimeType: String? = null): Boolean {
+        if (extensionOf(fileName) == "pdf") return true
+        return mimeType?.substringBefore(';')?.trim()?.lowercase() == "application/pdf"
+    }
+
+    fun isVideo(fileName: String, mimeType: String? = null): Boolean {
+        if (extensionOf(fileName) in videoExtensions) return true
+        return mimeType?.substringBefore(';')?.trim()?.lowercase()?.startsWith("video/") == true
+    }
+
+    fun isAudio(fileName: String, mimeType: String? = null): Boolean {
+        if (extensionOf(fileName) in audioExtensions) return true
+        return mimeType?.substringBefore(';')?.trim()?.lowercase()?.startsWith("audio/") == true
+    }
+
+    fun isSupportedArchive(fileName: String, mimeType: String? = null): Boolean {
+        val lower = fileName.lowercase()
+        if (lower.endsWith(".tar.gz") || lower.endsWith(".tar.bz2") || lower.endsWith(".tar.xz")) {
+            return true
+        }
+        val ext = extensionOf(fileName)
+        if (ext in supportedArchiveExtensions) return true
+        val normalizedMime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return normalizedMime in setOf(
+            "application/zip", "application/x-zip-compressed",
+            "application/x-tar", "application/gzip", "application/x-gzip",
+            "application/x-bzip2", "application/x-xz", "application/x-7z-compressed"
+        )
+    }
+
+    fun isRarArchive(fileName: String, mimeType: String? = null): Boolean {
+        if (extensionOf(fileName) == "rar") return true
+        val normalizedMime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return normalizedMime in setOf("application/vnd.rar", "application/x-rar-compressed")
     }
 }

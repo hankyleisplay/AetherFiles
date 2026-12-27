@@ -41,7 +41,7 @@ import com.aether.files.util.PathUtils
 fun ZipCompressDialog(
     items: List<FileItem>,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (zipName: String, password: String?) -> Unit
 ) {
     val defaultName = if (items.size == 1) {
         items.first().name.substringBeforeLast('.')
@@ -49,6 +49,7 @@ fun ZipCompressDialog(
         "AetherArchive"
     }
     var zipName by remember(items) { mutableStateOf(defaultName) }
+    var password by remember(items) { mutableStateOf("") }
     val normalized = zipName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
     val error = if (zipName.isNotEmpty()) PathUtils.validateFileName(normalized) else null
 
@@ -72,11 +73,19 @@ fun ZipCompressDialog(
                     supportingText = error?.let { { Text(it) } },
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("密碼保護（選填，AES-256）") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(normalized) },
+                onClick = { onConfirm(normalized, password.takeIf { it.isNotEmpty() }) },
                 enabled = PathUtils.validateFileName(normalized) == null
             ) {
                 Text("開始壓縮")

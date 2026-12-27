@@ -198,6 +198,39 @@ object ZipEngine {
         return count
     }
 
+    suspend fun extractSingleEntry(
+        inputStream: InputStream,
+        entryName: String,
+        destFile: File
+    ): Boolean {
+        val targetNormalized = entryName.replace('\\', '/').trimStart('/')
+        val buffer = ByteArray(BUFFER_SIZE)
+        ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val entry = zis.nextEntry ?: break
+                val currentNormalized = entry.name.replace('\\', '/').trimStart('/')
+                if (currentNormalized == targetNormalized && !entry.isDirectory) {
+                    destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                    FileOutputStream(destFile).use { fos ->
+                        BufferedOutputStream(fos).use { bos ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                bos.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    return true
+                }
+                zis.closeEntry()
+            }
+        }
+        return false
+    }
+
     private class NonClosingInputStream(private val delegate: InputStream) : InputStream() {
         override fun read(): Int = delegate.read()
         override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)

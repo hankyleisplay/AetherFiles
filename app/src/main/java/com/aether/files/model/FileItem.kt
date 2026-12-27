@@ -3,7 +3,9 @@ package com.aether.files.model
 enum class StorageSource {
     LOCAL_FILE,
     SAF_DOCUMENT,
-    MEDIA_STORE
+    MEDIA_STORE,
+    SHIZUKU,
+    ROOT
 }
 
 data class FileItem(
@@ -18,5 +20,8 @@ data class FileItem(
     val mimeType: String,
     val category: FileCategory,
     val source: StorageSource,
-    val childCount: Int? = null
+    val childCount: Int? = null,
+    val permissions: String? = null,
+    val owner: String? = null,
+    val symlinkTarget: String? = null
 )
