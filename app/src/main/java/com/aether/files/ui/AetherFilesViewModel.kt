@@ -31,6 +31,8 @@ import com.aether.files.data.MediaStoreScanner
 import com.aether.files.data.RecentFileItem
 import com.aether.files.data.StorageStatsProvider
 import com.aether.files.data.StorageVolumeManager
+import com.aether.files.data.TextVersionEntry
+import com.aether.files.data.TextVersionStore
 import com.aether.files.data.UserPreferences
 import com.aether.files.data.UserPreferencesRepository
 import com.aether.files.lan.LanServerConfig
@@ -132,6 +134,7 @@ class AetherFilesViewModel(
     private val apkInspector = ApkInspector(application)
     private val apkInstaller = ApkInstaller(application, shellManager)
     private val installedAppManager = InstalledAppManager(application, shellManager)
+    private val textVersionStore = TextVersionStore(File(application.filesDir, "text_versions"))
     private val vaultRepository = VaultRepository(
         vaultDir = File(application.filesDir, "aether_vault"),
         tempPreviewDir = File(application.cacheDir, "vault_preview_tmp")
@@ -152,6 +155,7 @@ class AetherFilesViewModel(
     private var hashJob: Job? = null
     private var terminalJob: Job? = null
     private var batchInstallJob: Job? = null
+    private var folderSizeJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictDecision>? = null
     private var startupUpdateCheckAttempted = false
     private var lastBackgroundedAtMs: Long = 0L
@@ -286,6 +290,7 @@ class AetherFilesViewModel(
                         biometricEnabled = vaultBio,
                         isUnlocked = false
                     ),
+                    showWelcomeTour = !prefs.hasSeenWelcomeTour,
                     startupWarningMessage = combinedWarning,
                     snackbarMessage = initialSnackbar,
                     isBootstrapped = true
@@ -604,6 +609,8 @@ class AetherFilesViewModel(
     fun updateSearchFilter(
         category: FileCategory? = _uiState.value.searchFilter.categoryFilter,
         minSizeBytes: Long = _uiState.value.searchFilter.minSizeBytes,
+        maxSizeBytes: Long = _uiState.value.searchFilter.maxSizeBytes,
+        extensionFilter: String = _uiState.value.searchFilter.extensionFilter,
         modifiedAfterMillis: Long = _uiState.value.searchFilter.modifiedAfterMillis
     ) {
         _uiState.update {
@@ -611,6 +618,8 @@ class AetherFilesViewModel(
                 searchFilter = it.searchFilter.copy(
                     categoryFilter = category,
                     minSizeBytes = minSizeBytes,
+                    maxSizeBytes = maxSizeBytes,
+                    extensionFilter = extensionFilter,
                     modifiedAfterMillis = modifiedAfterMillis,
                     isRecursive = true
                 )
@@ -650,6 +659,8 @@ class AetherFilesViewModel(
                     query = _uiState.value.searchQuery,
                     categoryFilter = filter.categoryFilter,
                     minSizeBytes = filter.minSizeBytes,
+                    maxSizeBytes = filter.maxSizeBytes,
+                    extensionFilter = filter.extensionFilter,
                     modifiedAfterMillis = filter.modifiedAfterMillis,
                     includeHidden = _uiState.value.showHiddenFiles
                 )
@@ -837,6 +848,22 @@ class AetherFilesViewModel(
         if (!started) {
             showMessage("無法向 Shizuku 請求授權，請確認 Shizuku 已啟動且為新版（v11+）")
         }
+    }
+
+    fun dismissWelcomeTour() {
+        _uiState.update { it.copy(showWelcomeTour = false) }
+        viewModelScope.launch { runCatching { preferencesRepository.setHasSeenWelcomeTour(true) } }
+    }
+
+    fun reopenWelcomeTour() {
+        _uiState.update { it.copy(showWelcomeTour = true, settingsDialogOpen = false) }
+    }
+
+    /** 開啟 Shizuku App 本體讓使用者啟動服務；回來時 onAppResumed 會自動重偵測。 */
+    fun buildOpenShizukuAppIntent(): Intent? {
+        val app = getApplication<Application>()
+        return app.packageManager.getLaunchIntentForPackage(PrivilegedShellManager.SHIZUKU_PACKAGE_NAME)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     fun onShizukuPermissionResult(granted: Boolean) {
@@ -1214,9 +1241,14 @@ class AetherFilesViewModel(
     }
 
     // Text Editor
+    private fun textVersionKey(item: FileItem): String = "${item.source.name}|${item.uri}"
+
     private fun openTextPreview(item: FileItem) {
         _uiState.update { it.copy(textPreviewState = TextPreviewUiState(item = item, isLoading = true)) }
         viewModelScope.launch {
+            val versions = withContext(Dispatchers.IO) {
+                runCatching { textVersionStore.listVersions(textVersionKey(item)) }.getOrDefault(emptyList())
+            }
             val result = fileRepository.readTextPreview(item)
             result.onSuccess { content ->
                 _uiState.update {
@@ -1226,7 +1258,8 @@ class AetherFilesViewModel(
                             content = content,
                             editedText = content.text,
                             isDirty = false,
-                            isLoading = false
+                            isLoading = false,
+                            versions = versions
                         )
                     )
                 }
@@ -1273,6 +1306,10 @@ class AetherFilesViewModel(
             it.copy(textPreviewState = current.copy(isSaving = true, saveMessage = null, saveFailed = false))
         }
         viewModelScope.launch {
+            // 存檔前先把舊內容存成版本點，編輯器內可預覽還原（.bak 仍依設定保留）
+            withContext(Dispatchers.IO) {
+                runCatching { textVersionStore.snapshot(textVersionKey(current.item), content.text) }
+            }
             fileRepository.writeTextFile(
                 item = current.item,
                 content = current.editedText,
@@ -1282,9 +1319,12 @@ class AetherFilesViewModel(
             ).onSuccess {
                 val lines = if (current.editedText.isEmpty()) 0 else current.editedText.count { it == '\n' } + 1
                 val message = if (_uiState.value.autoBackupOnSave) {
-                    "已儲存檔案（已自動建立 .bak 備份）"
+                    "已儲存檔案（版本紀錄＋.bak 備份）"
                 } else {
-                    "已儲存檔案"
+                    "已儲存檔案（已建立版本紀錄）"
+                }
+                val versions = withContext(Dispatchers.IO) {
+                    runCatching { textVersionStore.listVersions(textVersionKey(current.item)) }.getOrDefault(emptyList())
                 }
                 _uiState.update { state ->
                     val latest = state.textPreviewState ?: current
@@ -1294,7 +1334,8 @@ class AetherFilesViewModel(
                             isDirty = latest.editedText != current.editedText,
                             isSaving = false,
                             saveMessage = message,
-                            saveFailed = false
+                            saveFailed = false,
+                            versions = versions
                         ),
                         snackbarMessage = message
                     )
@@ -1321,6 +1362,56 @@ class AetherFilesViewModel(
 
     fun dismissTextPreview() {
         _uiState.update { it.copy(textPreviewState = null) }
+    }
+
+    fun previewTextVersion(entry: TextVersionEntry) {
+        val current = _uiState.value.textPreviewState ?: return
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { textVersionStore.readVersion(textVersionKey(current.item), entry) }.getOrNull()
+            }
+            if (text == null) {
+                showMessage("版本紀錄讀取失敗")
+                return@launch
+            }
+            _uiState.update { state ->
+                val latest = state.textPreviewState ?: return@update state
+                state.copy(textPreviewState = latest.copy(versionPreview = entry to text))
+            }
+        }
+    }
+
+    fun dismissTextVersionPreview() {
+        _uiState.update { state ->
+            val latest = state.textPreviewState ?: return@update state
+            state.copy(textPreviewState = latest.copy(versionPreview = null))
+        }
+    }
+
+    /** 還原到版本點：載入編輯區並標記未儲存，按儲存才真的寫回檔案。 */
+    fun restoreTextVersion(entry: TextVersionEntry) {
+        val current = _uiState.value.textPreviewState ?: return
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { textVersionStore.readVersion(textVersionKey(current.item), entry) }.getOrNull()
+            }
+            if (text == null) {
+                showMessage("版本紀錄讀取失敗")
+                return@launch
+            }
+            _uiState.update { state ->
+                val latest = state.textPreviewState ?: return@update state
+                state.copy(
+                    textPreviewState = latest.copy(
+                        editedText = text,
+                        isDirty = text != latest.content?.text,
+                        versionPreview = null,
+                        saveMessage = "已還原到版本點，按儲存寫回檔案",
+                        saveFailed = false
+                    )
+                )
+            }
+        }
     }
 
     // Archive Browser (ZIP/TAR/GZ/BZ2/XZ/7Z + honest RAR notice)
@@ -1413,6 +1504,57 @@ class AetherFilesViewModel(
 
     fun dismissArchiveBrowser() {
         _uiState.update { it.copy(archiveBrowserState = null) }
+    }
+
+    /** 不解壓預覽封存內圖片/文字（讀取上限 2MB）。 */
+    fun previewArchiveEntry(entryName: String, password: String? = null) {
+        val current = _uiState.value.archiveBrowserState ?: return
+        val localFile = current.localFile
+        if (localFile == null) {
+            showMessage("壓縮檔尚未載入完成")
+            return
+        }
+        _uiState.update {
+            it.copy(archiveBrowserState = current.copy(
+                previewEntryName = entryName, previewImageBytes = null,
+                previewText = null, previewError = null, isPreviewLoading = true
+            ))
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    ArchiveEngine.readEntryPreview(localFile, entryName, password?.ifBlank { null })
+                }
+            }
+            _uiState.update { state ->
+                val latest = state.archiveBrowserState ?: return@update state
+                val bytes = result.getOrNull()
+                when {
+                    bytes == null -> state.copy(archiveBrowserState = latest.copy(
+                        isPreviewLoading = false,
+                        previewError = result.exceptionOrNull()?.message ?: "預覽讀取失敗"
+                    ))
+                    FileClassifier.isPreviewableImage(entryName, null) ->
+                        state.copy(archiveBrowserState = latest.copy(
+                            isPreviewLoading = false, previewImageBytes = bytes
+                        ))
+                    else -> state.copy(archiveBrowserState = latest.copy(
+                        isPreviewLoading = false,
+                        previewText = runCatching { String(bytes, Charsets.UTF_8) }.getOrDefault("（非文字內容）")
+                    ))
+                }
+            }
+        }
+    }
+
+    fun dismissArchivePreview() {
+        _uiState.update { state ->
+            val latest = state.archiveBrowserState ?: return@update state
+            state.copy(archiveBrowserState = latest.copy(
+                previewEntryName = null, previewImageBytes = null,
+                previewText = null, previewError = null, isPreviewLoading = false
+            ))
+        }
     }
 
     fun getDefaultExtractDirPath(): String = resolveLocalActionFolder().absolutePath
@@ -2361,10 +2503,14 @@ class AetherFilesViewModel(
         }?.uri ?: "/storage/emulated/0"
         val mode = _uiState.value.activePrivilegeMode
         _uiState.update { state ->
-            val intro = if (state.terminalState.lines.isEmpty()) {
-                listOf(TerminalLine("AetherFiles 內建終端機（身分：${mode.badgeZh}，目錄：$cwd）"))
-            } else state.terminalState.lines
-            state.copy(terminalState = state.terminalState.copy(cwd = cwd, mode = mode, lines = intro))
+            val lines = when {
+                state.terminalState.lines.isEmpty() ->
+                    listOf(TerminalLine("AetherFiles 內建終端機（身分：${mode.badgeZh}，目錄：$cwd）"))
+                state.terminalState.cwd != cwd ->
+                    (state.terminalState.lines + TerminalLine("目前目錄：$cwd（身分：${mode.badgeZh}）")).takeLast(400)
+                else -> state.terminalState.lines
+            }
+            state.copy(terminalState = state.terminalState.copy(cwd = cwd, mode = mode, lines = lines))
         }
     }
 
@@ -2419,13 +2565,27 @@ class AetherFilesViewModel(
         val currentCwd = _uiState.value.terminalState.cwd
         val currentMode = _uiState.value.terminalState.mode
 
-        if (cmd.startsWith("cd ")) {
-            val target = cmd.removePrefix("cd ").trim().removeSurrounding("\"").removeSurrounding("'")
-            val nextDir = if (target.startsWith("/")) target else "$currentCwd/$target"
+        if (cmd == "cd" || cmd.startsWith("cd ")) {
+            val target = cmd.removePrefix("cd").trim().removeSurrounding("\"").removeSurrounding("'")
+            val rawNext = when {
+                target.isEmpty() || target == "~" -> "/storage/emulated/0"
+                target.startsWith("/") -> target
+                else -> "$currentCwd/$target"
+            }
+            // 正規化 . 與 ..，標題與提示符才會跟實際目錄一致
+            val segments = mutableListOf<String>()
+            for (part in rawNext.split("/")) {
+                when (part) {
+                    "", "." -> Unit
+                    ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+                    else -> segments.add(part)
+                }
+            }
+            val nextDir = "/" + segments.joinToString("/")
             _uiState.update {
                 it.copy(
                     terminalState = it.terminalState.copy(
-                        cwd = nextDir.replace("//", "/"),
+                        cwd = nextDir,
                         isRunning = false
                     )
                 )
@@ -2948,6 +3108,37 @@ class AetherFilesViewModel(
                     )
                 )
             }
+            computeFolderSizesAsync(detailed.items)
+        }
+    }
+
+    /** 資料夾大小：背景非同步計算＋快取，不卡 UI；超大資料夾設走訪上限。 */
+    private fun computeFolderSizesAsync(items: List<FileItem>) {
+        val dirs = items.filter { it.isDirectory && it.source == StorageSource.LOCAL_FILE }
+        if (dirs.isEmpty()) return
+        folderSizeJob?.cancel()
+        folderSizeJob = viewModelScope.launch {
+            val sizes = withContext(Dispatchers.IO) {
+                val result = mutableMapOf<String, Long>()
+                for (dir in dirs) {
+                    var total = 0L
+                    var visited = 0
+                    val stack = ArrayDeque<File>()
+                    stack.addLast(File(dir.uri))
+                    while (stack.isNotEmpty() && visited < 20_000) {
+                        val current = stack.removeLast()
+                        val children = current.listFiles() ?: continue
+                        for (child in children) {
+                            visited++
+                            if (child.isDirectory) stack.addLast(child)
+                            else if (child.isFile) total += child.length().coerceAtLeast(0L)
+                        }
+                    }
+                    result[dir.id] = total
+                }
+                result
+            }
+            _uiState.update { it.copy(folderSizes = it.folderSizes + sizes) }
         }
     }
 

@@ -7,6 +7,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,6 +74,12 @@ fun TerminalScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
 
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && state.lines.isNotEmpty()) {
+            listState.animateScrollToItem(state.lines.lastIndex)
+        }
+    }
     LaunchedEffect(state.lines.size) {
         if (state.lines.isNotEmpty()) {
             listState.animateScrollToItem(state.lines.lastIndex)
@@ -77,7 +88,7 @@ fun TerminalScreen(
 
     val quickCommands = listOf("ls -la", "pwd", "id", "df -h", "du -sh *", "uname -a", "getprop ro.build.version.release")
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),

@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.aether.files.ui.components.MarkdownText
 import com.aether.files.BuildConfig
 import com.aether.files.ui.theme.AetherTheme
 import com.aether.files.update.UpdateDownloadProgress
@@ -91,7 +92,7 @@ fun UpdateDialog(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 64.dp, max = 200.dp),
+                            .heightIn(min = 64.dp, max = 320.dp),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -102,11 +103,7 @@ fun UpdateDialog(
                                 .verticalScroll(rememberScrollState())
                                 .padding(12.dp)
                         ) {
-                            Text(
-                                text = release.releaseNotesSummary,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            MarkdownText(markdown = release.releaseNotesSummary)
                         }
                     }
                 }

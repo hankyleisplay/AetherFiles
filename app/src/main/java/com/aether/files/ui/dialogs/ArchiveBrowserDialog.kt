@@ -1,12 +1,16 @@
 package com.aether.files.ui.dialogs
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,6 +19,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,6 +37,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,7 +54,9 @@ fun ArchiveBrowserDialog(
     onExtractAll: (targetFolderName: String, password: String?, targetDirPath: String?) -> Unit,
     onExtractSingle: (entryName: String, password: String?, targetDirPath: String?) -> Unit,
     onOpenSystem: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onPreviewEntry: (entryName: String, password: String?) -> Unit = { _, _ -> },
+    onDismissPreview: () -> Unit = {}
 ) {
     val defaultFolder = state.item.name
         .removeSuffix(".tar.gz").removeSuffix(".tar.bz2").removeSuffix(".tar.xz")
@@ -147,6 +156,14 @@ fun ArchiveBrowserDialog(
                                         }
                                         IconButton(
                                             onClick = {
+                                                onPreviewEntry(entry.name, password.takeIf { it.isNotEmpty() })
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Visibility, "不解壓預覽", modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
                                                 onExtractSingle(
                                                     entry.name,
                                                     password.takeIf { it.isNotEmpty() },
@@ -203,4 +220,61 @@ fun ArchiveBrowserDialog(
             }
         }
     )
+
+    if (state.previewEntryName != null) {
+        AlertDialog(
+            onDismissRequest = onDismissPreview,
+            title = {
+                Text(
+                    text = state.previewEntryName.substringAfterLast('/'),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when {
+                        state.isPreviewLoading -> {
+                            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        state.previewError != null -> {
+                            Text(state.previewError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        state.previewImageBytes != null -> {
+                            val bitmap = remember(state.previewImageBytes) {
+                                runCatching {
+                                    android.graphics.BitmapFactory.decodeByteArray(
+                                        state.previewImageBytes, 0, state.previewImageBytes.size
+                                    )
+                                }.getOrNull()
+                            }
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = state.previewEntryName,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxWidth().fillMaxHeight()
+                                )
+                            } else {
+                                Text("圖片解碼失敗（可能超過 2MB 預覽上限）", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        state.previewText != null -> {
+                            Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                Text(state.previewText.take(30000), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissPreview) { Text("關閉預覽") }
+            }
+        )
+    }
 }

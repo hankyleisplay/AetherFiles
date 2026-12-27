@@ -1179,6 +1179,8 @@ open class FileRepository(
         query: String,
         categoryFilter: FileCategory? = null,
         minSizeBytes: Long = 0L,
+        maxSizeBytes: Long = 0L,
+        extensionFilter: String = "",
         modifiedAfterMillis: Long = 0L,
         includeHidden: Boolean = false,
         maxResults: Int = 500
@@ -1191,6 +1193,9 @@ open class FileRepository(
             if (trimmedQuery.isNotEmpty() && !item.name.contains(trimmedQuery, ignoreCase = true)) return false
             if (categoryFilter != null && (item.isDirectory || item.category != categoryFilter)) return false
             if (minSizeBytes > 0L && (item.isDirectory || item.sizeBytes < minSizeBytes)) return false
+            if (maxSizeBytes > 0L && (item.isDirectory || item.sizeBytes > maxSizeBytes)) return false
+            val ext = extensionFilter.trim().trimStart('.').lowercase()
+            if (ext.isNotEmpty() && (item.isDirectory || !item.name.lowercase().endsWith(".$ext"))) return false
             if (modifiedAfterMillis > 0L && item.lastModifiedMillis < modifiedAfterMillis) return false
             return true
         }

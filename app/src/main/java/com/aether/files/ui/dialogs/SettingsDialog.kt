@@ -59,6 +59,8 @@ fun SettingsDialog(
     onToggleAutoBackupOnSave: (Boolean) -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onOpenShizukuWebsite: () -> Unit,
+    onOpenShizukuApp: () -> Unit = {},
+    onReopenWelcomeTour: () -> Unit = {},
     onToggleRootMode: (Boolean) -> Unit,
     onCheckUpdatesNow: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
@@ -238,6 +240,9 @@ fun SettingsDialog(
                             com.aether.files.privileged.ShizukuStatus.NOT_INSTALLED -> {
                                 OutlinedButton(onClick = onOpenShizukuWebsite) { Text("前往 Shizuku 官網") }
                             }
+                            com.aether.files.privileged.ShizukuStatus.NOT_RUNNING -> {
+                                OutlinedButton(onClick = onOpenShizukuApp) { Text("開啟 Shizuku 啟動服務") }
+                            }
                             com.aether.files.privileged.ShizukuStatus.UNAUTHORIZED -> {
                                 OutlinedButton(onClick = onRequestShizukuPermission) { Text("請求 Shizuku 授權") }
                             }
@@ -302,9 +307,9 @@ fun SettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("文字編輯器自動備份 .bak", style = MaterialTheme.typography.titleSmall)
+                        Text("文字編輯器自動備份 .bak（另有版本紀錄）", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "存檔前在同目錄保留 .bak 備份檔",
+                            text = "存檔前在同目錄保留 .bak 備份檔；編輯器內另有版本紀錄可預覽還原",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -313,6 +318,24 @@ fun SettingsDialog(
                         checked = autoBackupOnSave,
                         onCheckedChange = onToggleAutoBackupOnSave
                     )
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("歡迎導覽", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "重新看一次主要功能與按鈕說明",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(onClick = onReopenWelcomeTour) { Text("重看導覽") }
                 }
 
                 HorizontalDivider()

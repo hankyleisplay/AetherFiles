@@ -203,6 +203,88 @@ object ArchiveEngine {
         return outFile
     }
 
+    /** 不解壓直接讀封存內單一項目內容（上限 maxBytes），供圖片/文字預覽。 */
+    suspend fun readEntryPreview(
+        file: File,
+        entryName: String,
+        password: String? = null,
+        maxBytes: Int = 2 * 1024 * 1024
+    ): ByteArray {
+        val format = detectFormat(file.name)
+        val targetNormalized = entryName.replace('\\', '/').trimStart('/')
+        fun readLimited(input: InputStream): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(BUFFER_SIZE)
+            while (out.size() < maxBytes) {
+                val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - out.size()))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+            }
+            return out.toByteArray()
+        }
+        return when (format) {
+            ArchiveFormat.ZIP -> {
+                val zipFile = openZipFile(file, password)
+                val header = zipFile.fileHeaders.firstOrNull {
+                    it.fileName.replace('\\', '/').trimStart('/') == targetNormalized
+                } ?: throw IllegalArgumentException("找不到封存項目：$entryName")
+                try {
+                    zipFile.getInputStream(header).use { readLimited(it) }
+                } catch (e: ZipException) {
+                    if (isPasswordError(e)) throw ArchivePasswordRequiredException("密碼錯誤或需要密碼")
+                    throw e
+                }
+            }
+            ArchiveFormat.SEVEN_Z -> {
+                open7zFile(file, password).use { sevenZ ->
+                    var result: ByteArray? = null
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val entry = sevenZ.nextEntry ?: break
+                        val norm = entry.name.replace('\\', '/').trimStart('/')
+                        if (norm == targetNormalized && !entry.isDirectory) {
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(BUFFER_SIZE)
+                            while (out.size() < maxBytes) {
+                                val read = sevenZ.read(buffer, 0, minOf(buffer.size, maxBytes - out.size()))
+                                if (read <= 0) break
+                                out.write(buffer, 0, read)
+                            }
+                            result = out.toByteArray()
+                            break
+                        }
+                    }
+                    result ?: throw IllegalArgumentException("找不到封存項目：$entryName")
+                }
+            }
+            ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_BZ2, ArchiveFormat.TAR_XZ -> {
+                openTarStream(file, format).use { tar ->
+                    var result: ByteArray? = null
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val entry = tar.nextEntry ?: break
+                        val norm = entry.name.replace('\\', '/').trimStart('/')
+                        if (norm == targetNormalized && !entry.isDirectory) {
+                            result = readLimited(tar)
+                            break
+                        }
+                    }
+                    result ?: throw IllegalArgumentException("找不到封存項目：$entryName")
+                }
+            }
+            ArchiveFormat.GZIP, ArchiveFormat.BZIP2, ArchiveFormat.XZ -> {
+                val input: InputStream = when (format) {
+                    ArchiveFormat.GZIP -> GzipCompressorInputStream(BufferedInputStream(FileInputStream(file)))
+                    ArchiveFormat.BZIP2 -> BZip2CompressorInputStream(BufferedInputStream(FileInputStream(file)))
+                    else -> XZCompressorInputStream(BufferedInputStream(FileInputStream(file)))
+                }
+                input.use { readLimited(it) }
+            }
+            ArchiveFormat.RAR -> throw UnsupportedProprietaryArchiveException("RAR 格式受授權限制，不支援內建預覽")
+            ArchiveFormat.UNKNOWN -> throw IllegalArgumentException("不支援的壓縮檔格式：${file.name}")
+        }
+    }
+
     suspend fun compressToZip(
         sources: List<File>,
         destZip: File,

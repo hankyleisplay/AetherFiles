@@ -33,7 +33,8 @@ data class StorageAnalysisReport(
     val largeFiles: List<LargeFileEntry>,
     val duplicateGroups: List<DuplicateFileGroup>,
     val scannedFileCount: Int,
-    val scannedBytes: Long
+    val scannedBytes: Long,
+    val skippedTinyDuplicateGroups: Int = 0
 )
 
 object StorageAnalyzer {
@@ -51,34 +52,40 @@ object StorageAnalyzer {
         var scannedFiles = 0
         var scannedBytes = 0L
 
-        suspend fun walkDir(dir: File): Pair<Long, Int> {
-            currentCoroutineContext().ensureActive()
-            val children = dir.listFiles() ?: return 0L to 0
+        // 迭代式走訪（不用遞迴）：超多小檔資料夾（如 RetroArch cheats 兩萬多檔）
+        // 不會爆堆疊，取消檢查與進度回報也降頻，避免掃描本身變成瓶頸。
+        suspend fun walkDir(root: File): Pair<Long, Int> {
             var totalBytes = 0L
             var totalCount = 0
-            for (child in children) {
-                currentCoroutineContext().ensureActive()
-                if (child.isDirectory) {
-                    val (subBytes, subCount) = walkDir(child)
-                    totalBytes += subBytes
-                    totalCount += subCount
-                } else if (child.isFile) {
-                    val len = child.length().coerceAtLeast(0L)
-                    totalBytes += len
-                    totalCount++
-                    scannedFiles++
-                    scannedBytes += len
-                    if (scannedFiles % 40 == 0) {
-                        onProgress(scannedFiles, child.absolutePath)
-                    }
-                    if (len >= largeFileThresholdBytes) {
-                        largeFiles.add(LargeFileEntry(child.absolutePath, child.name, len, child.lastModified()))
-                    }
-                    if (scanDuplicates && len > 0L) {
-                        bySize.getOrPut(len) { mutableListOf() }.add(child)
+            val stack = ArrayDeque<File>()
+            stack.addLast(root)
+            while (stack.isNotEmpty()) {
+                val dir = stack.removeLast()
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        stack.addLast(child)
+                    } else if (child.isFile) {
+                        val len = child.length().coerceAtLeast(0L)
+                        totalBytes += len
+                        totalCount++
+                        scannedFiles++
+                        scannedBytes += len
+                        if (scannedFiles % 500 == 0) {
+                            currentCoroutineContext().ensureActive()
+                            onProgress(scannedFiles, child.absolutePath)
+                        }
+                        if (len >= largeFileThresholdBytes) {
+                            largeFiles.add(LargeFileEntry(child.absolutePath, child.name, len, child.lastModified()))
+                        }
+                        if (scanDuplicates && len > 0L) {
+                            bySize.getOrPut(len) { mutableListOf() }.add(child)
+                        }
                     }
                 }
             }
+            currentCoroutineContext().ensureActive()
+            onProgress(scannedFiles, root.absolutePath)
             return totalBytes to totalCount
         }
 
@@ -101,12 +108,12 @@ object StorageAnalyzer {
             }
         }
 
-        val duplicateGroups = if (scanDuplicates) {
+        val (duplicateGroups, skippedTiny) = if (scanDuplicates) {
             detectDuplicates(bySize) { currentPath ->
                 onProgress(scannedFiles, currentPath)
             }
         } else {
-            emptyList()
+            emptyList<DuplicateFileGroup>() to 0
         }
 
         return StorageAnalysisReport(
@@ -115,7 +122,8 @@ object StorageAnalyzer {
             largeFiles = largeFiles.sortedByDescending { it.sizeBytes }.take(maxLargeFiles),
             duplicateGroups = duplicateGroups,
             scannedFileCount = scannedFiles,
-            scannedBytes = scannedBytes
+            scannedBytes = scannedBytes,
+            skippedTinyDuplicateGroups = skippedTiny
         )
     }
 
@@ -139,17 +147,24 @@ object StorageAnalyzer {
             }
         }
         walk(rootDir)
-        return detectDuplicates(bySize) { onProgress(count, it) }
+        return detectDuplicates(bySize) { onProgress(count, it) }.first
     }
 
     private suspend fun detectDuplicates(
         bySize: Map<Long, List<File>>,
         onHashing: (String) -> Unit
-    ): List<DuplicateFileGroup> {
+    ): Pair<List<DuplicateFileGroup>, Int> {
         val groups = mutableListOf<DuplicateFileGroup>()
+        var skippedTiny = 0
         for ((size, candidates) in bySize) {
             currentCoroutineContext().ensureActive()
             if (candidates.size < 2) continue
+            // 超多同大小小檔（cheats/快取類）逐一雜湊是掃描最慢的一段，
+            // 且可省空間極小；跳過並在報告誠實標示跳過組數。
+            if (size < 64L * 1024L && candidates.size > 200) {
+                skippedTiny++
+                continue
+            }
 
             // Stage 1: quick partial hash (head + tail 64KB)
             val byPartial = mutableMapOf<String, MutableList<File>>()
@@ -184,6 +199,6 @@ object StorageAnalyzer {
                 }
             }
         }
-        return groups.sortedByDescending { it.wastedBytes }
+        return groups.sortedByDescending { it.wastedBytes } to skippedTiny
     }
 }

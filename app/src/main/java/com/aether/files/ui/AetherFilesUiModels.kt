@@ -10,6 +10,7 @@ import com.aether.files.archive.ArchiveEntryInfo
 import com.aether.files.archive.ArchiveFormat
 import com.aether.files.data.BookmarkItem
 import com.aether.files.data.RecentFileItem
+import com.aether.files.data.TextVersionEntry
 import com.aether.files.data.TextPreviewContent
 import com.aether.files.lan.LanServerState
 import com.aether.files.model.ClipboardState
@@ -64,7 +65,9 @@ data class TextPreviewUiState(
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
     val saveMessage: String? = null,
-    val saveFailed: Boolean = false
+    val saveFailed: Boolean = false,
+    val versions: List<TextVersionEntry> = emptyList(),
+    val versionPreview: Pair<TextVersionEntry, String>? = null
 )
 
 data class ZipExtractUiState(
@@ -82,7 +85,12 @@ data class ArchiveBrowserUiState(
     val isLoading: Boolean = true,
     val isUnsupportedRar: Boolean = false,
     val needsPassword: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val previewEntryName: String? = null,
+    val previewImageBytes: ByteArray? = null,
+    val previewText: String? = null,
+    val previewError: String? = null,
+    val isPreviewLoading: Boolean = false
 )
 
 data class ApkInspectorUiState(
@@ -119,6 +127,8 @@ data class SearchFilterState(
     val isSearching: Boolean = false,
     val categoryFilter: FileCategory? = null,
     val minSizeBytes: Long = 0L,
+    val maxSizeBytes: Long = 0L,
+    val extensionFilter: String = "",
     val modifiedAfterMillis: Long = 0L,
     val results: List<FileItem> = emptyList()
 )
@@ -270,6 +280,8 @@ data class AetherFilesUiState(
     val vaultState: VaultUiState = VaultUiState(),
     val terminalState: TerminalUiState = TerminalUiState(),
     val settingsDialogOpen: Boolean = false,
+    val showWelcomeTour: Boolean = false,
+    val folderSizes: Map<String, Long> = emptyMap(),
     val snackbarMessage: String? = null,
     val startupWarningMessage: String? = null,
     val isBootstrapped: Boolean = false

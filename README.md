@@ -2,7 +2,7 @@
 
 # AetherFiles
 
-> **Aether 系列的 Android 檔案管理器 · v0.1.4**
+> **Aether 系列的 Android 檔案管理器 · v0.1.5**
 > **本機優先 · 隱私優先 · 開源 · 繁體中文介面**
 
 [![Release](https://img.shields.io/github/v/release/hankyleisplay/AetherFiles?color=22d3ee&label=Release)](https://github.com/hankyleisplay/AetherFiles/releases/latest)
@@ -52,10 +52,10 @@
 
 ## ✨ 核心功能
 
-1. **所有檔案存取與完整瀏覽**：授權後直接瀏覽 `/storage/emulated/0` 與外接 SD 卡；未授權時維持 SAF 授權模式，並保留收藏書籤、最近開啟、雙欄模式（平板／橫向）、遞迴搜尋篩選、新增檔案／資料夾、批次更名與同名衝突處理對話框（覆蓋／跳過／保留兩份／全部套用）。
+1. **所有檔案存取與完整瀏覽**：授權後直接瀏覽 `/storage/emulated/0` 與外接 SD 卡；未授權時維持 SAF 授權模式，並保留收藏書籤、最近開啟、雙欄模式（平板／橫向）、遞迴搜尋篩選（副檔名／大小）、資料夾大小顯示、影音縮圖、首次歡迎導覽、新增檔案／資料夾、批次更名與同名衝突處理對話框（覆蓋／跳過／保留兩份／全部套用）。
 2. **APK 檢視器與完整安裝器**：點擊 `.apk`／`.apks`／`.xapk`／`.apkm` 先進檢視器（圖示、版本對比與降版警告、危險權限標示、元件清單、簽章憑證、內部檔案瀏覽與單檔解壓），支援系統 `PackageInstaller.Session` 分割安裝、OBB 資產複製、多選批次安裝，以及經權限確認後的 Shizuku／Root 靜默安裝。
 3. **內建媒體播放與強化預覽**：Media3 ExoPlayer 支援影片（`mp4`/`mkv`/`webm`/`mov` 倍速、比例、全螢幕、字幕軌）與音訊（`mp3`/`flac`/`wav`/`m4a`/`ogg` 封面、進度、倍速）；圖片檢視支援左右滑動切換同資料夾圖片與 GIF 動畫。
-4. **檔案編輯、PDF 與多格式封存**：內建文字編輯器（行號、搜尋取代、字體縮放、UTF-8/BOM/Big5/GBK 偵測、未存檔提醒、存檔自動 `.bak` 備份）；`PdfRenderer` 逐頁 PDF 瀏覽；支援 ZIP（含 AES-256 密碼）、TAR、GZ/TGZ、BZ2/TBZ2、XZ、7Z 瀏覽與解壓（RAR 因專有授權限制誠實提示並提供外部開啟）。
+4. **檔案編輯、PDF 與多格式封存**：內建文字編輯器（行號、搜尋取代、字體縮放、UTF-8/BOM/Big5/GBK 偵測、未存檔提醒、存檔自動版本紀錄＋`.bak` 備份）；`PdfRenderer` 逐頁 PDF 瀏覽；支援 ZIP（含 AES-256 密碼）、TAR、GZ/TGZ、BZ2/TBZ2、XZ、7Z 瀏覽、解壓與不解壓圖片／文字預覽（RAR 因專有授權限制誠實提示並提供外部開啟）。
 5. **檔案屬性與雜湊**：顯示完整路徑、大小、修改時間、POSIX 權限位元與擁有者，支援計算並複製 MD5／SHA-1／SHA-256，Root 模式下可執行 `chmod`／`chown`。
 6. **Shizuku 與 Root 特權瀏覽**：整合 Shizuku（shell `uid 2000`，可進 `Android/data`、`Android/obb` 與部分根目錄）與 Root（`su`，可讀寫 `/data/data/<package>`），身分標示明確，刪除特權路徑須額外二次確認並核對完整路徑。
 7. **已安裝 App 管理**：區分使用者／系統 App，檢視大小與權限、萃取 `.apk`／`.apks` 備份、解除安裝、停用／啟用、強制停止、清除快取與資料（二次確認）。
@@ -63,7 +63,7 @@
 9. **區網傳檔（HTTP / WebDAV）**：預設關閉，啟動前提示區網風險；提供瀏覽器網頁介面與 WebDAV 服務、QR Code 連線、帳號密碼 Basic Auth、唯讀／讀寫切換及常駐通知一鍵停止。
 10. **加密保險箱（AES-256-GCM）**：金鑰由 Android Keystore 保護（絕不離開裝置、排除於雲端備份），支援 PIN／生物辨識解鎖、加密移入與解密移出、離線預覽，離開逾時自動上鎖並清除暫存檔。
 11. **內建終端機**：於目前資料夾依一般 Shell／Shizuku／Root 身分執行指令，含指令歷史、常用指令快捷列、輸出複製、Ctrl+C 中斷與危險指令（如 `rm -rf /`）執行前確認。
-12. **App 內安全自動更新**：沿用 GitHub Releases 官方 HTTPS 網域白名單與 4 重驗證（SHA-256、套件名、versionCode、簽章憑證），絕不靜默下載或安裝。
+12. **App 內安全自動更新（Markdown 更新說明）**：沿用 GitHub Releases 官方 HTTPS 網域白名單與 4 重驗證（SHA-256、套件名、versionCode、簽章憑證），絕不靜默下載或安裝。
 
 ## 🔒 權限與系統限制
 
@@ -85,7 +85,7 @@ AetherFiles 延續 Aether 系列的一貫原則：**本機優先、無廣告、�
 
 前往 **[GitHub Releases 最新版本頁面](https://github.com/hankyleisplay/AetherFiles/releases/latest)** 下載：
 
-- `AetherFiles-v0.1.4-release.apk`（支援 Android 10 / API 29 以上）
+- `AetherFiles-v0.1.5-release.apk`（支援 Android 10 / API 29 以上）
 - `SHA256SUMS.txt`（完整性校驗碼）
 
 安裝前可於終端機驗證校驗碼：

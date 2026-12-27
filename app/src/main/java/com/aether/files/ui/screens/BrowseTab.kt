@@ -48,6 +48,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -78,6 +79,7 @@ import com.aether.files.privileged.ShizukuStatus
 import com.aether.files.ui.AetherFilesUiState
 import com.aether.files.ui.components.BreadcrumbBar
 import com.aether.files.ui.components.FileGridCard
+import com.aether.files.ui.components.TooltipIconButton
 import com.aether.files.ui.components.FileListRow
 import com.aether.files.ui.components.PasteClipboardBanner
 import com.aether.files.ui.components.SortAndSearchBar
@@ -95,6 +97,8 @@ fun BrowseTab(
     onToggleRecursiveSearch: (Boolean) -> Unit,
     onSelectSearchCategory: (FileCategory?) -> Unit,
     onSelectSearchMinSize: (Long) -> Unit,
+    onSelectSearchMaxSize: (Long) -> Unit = {},
+    onSelectSearchExtension: (String) -> Unit = {},
     onSelectSearchModifiedAfter: (Long) -> Unit,
     onClearSearchFilters: () -> Unit,
     onSortFieldSelected: (SortField) -> Unit,
@@ -242,33 +246,32 @@ fun BrowseTab(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (state.currentSegment != null) {
-                                IconButton(onClick = onToggleBookmark) {
-                                    Icon(
-                                        imageVector = if (state.isCurrentFolderBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                        contentDescription = "收藏資料夾",
-                                        tint = if (state.isCurrentFolderBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            IconButton(onClick = onOpenTerminal) {
-                                Icon(Icons.Rounded.Terminal, contentDescription = "在此開啟終端機")
-                            }
-                            if (screenWidthDp >= 600) {
-                                IconButton(onClick = onToggleDualPane) {
-                                    Icon(
-                                        Icons.Rounded.VerticalSplit,
-                                        contentDescription = "雙欄模式",
-                                        tint = if (state.dualPaneEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            IconButton(onClick = onToggleHiddenFiles) {
-                                Icon(
-                                    imageVector = if (state.showHiddenFiles) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                    contentDescription = if (state.showHiddenFiles) "隱藏點開頭檔案" else "顯示隱藏檔案",
-                                    tint = if (state.showHiddenFiles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                TooltipIconButton(
+                                    icon = if (state.isCurrentFolderBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    label = "收藏資料夾",
+                                    onClick = onToggleBookmark,
+                                    tint = if (state.isCurrentFolderBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            TooltipIconButton(
+                                icon = Icons.Rounded.Terminal,
+                                label = "在此開啟終端機",
+                                onClick = onOpenTerminal
+                            )
+                            if (screenWidthDp >= 600) {
+                                TooltipIconButton(
+                                    icon = Icons.Rounded.VerticalSplit,
+                                    label = "雙欄模式",
+                                    onClick = onToggleDualPane,
+                                    tint = if (state.dualPaneEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TooltipIconButton(
+                                icon = if (state.showHiddenFiles) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                label = if (state.showHiddenFiles) "隱藏點開頭檔案" else "顯示隱藏檔案",
+                                onClick = onToggleHiddenFiles,
+                                tint = if (state.showHiddenFiles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -390,7 +393,36 @@ fun BrowseTab(
                                 },
                                 label = { Text("近 7 天") }
                             )
+                            FilterChip(
+                                selected = state.searchFilter.maxSizeBytes in 1..(10L * 1024L * 1024L),
+                                onClick = { onSelectSearchMaxSize(if (state.searchFilter.maxSizeBytes > 0L) 0L else 10L * 1024L * 1024L) },
+                                label = { Text("< 10MB") }
+                            )
+                            listOf("apk", "zip", "mp4", "mp3", "pdf", "txt").forEach { ext ->
+                                FilterChip(
+                                    selected = state.searchFilter.extensionFilter.equals(ext, ignoreCase = true),
+                                    onClick = { onSelectSearchExtension(if (state.searchFilter.extensionFilter.equals(ext, ignoreCase = true)) "" else ext) },
+                                    label = { Text(".$ext") }
+                                )
+                            }
                             AssistChip(onClick = onClearSearchFilters, label = { Text("清除篩選") })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            var extInput by remember(state.searchFilter.extensionFilter) {
+                                mutableStateOf(state.searchFilter.extensionFilter)
+                            }
+                            OutlinedTextField(
+                                value = extInput,
+                                onValueChange = { extInput = it.trim().trimStart('.') },
+                                label = { Text("副檔名篩選（例如 mkv）") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = { onSelectSearchExtension(extInput) }) { Text("套用") }
                         }
                     }
 
@@ -466,6 +498,7 @@ fun BrowseTab(
                                             isSelected = item.id in state.selectedIds,
                                             isSelectionMode = state.isSelectionMode,
                                             showRelativePath = state.searchFilter.isRecursive,
+                                            folderSizeBytes = state.folderSizes[item.id],
                                             onClick = { onItemClick(item) },
                                             onLongClick = { onItemLongClick(item) },
                                             onOpenSystem = { onOpenSystem(item) },
@@ -495,6 +528,7 @@ fun BrowseTab(
                                             item = item,
                                             isSelected = item.id in state.selectedIds,
                                             isSelectionMode = state.isSelectionMode,
+                                            folderSizeBytes = state.folderSizes[item.id],
                                             onClick = { onItemClick(item) },
                                             onLongClick = { onItemLongClick(item) },
                                             onOpenSystem = { onOpenSystem(item) },

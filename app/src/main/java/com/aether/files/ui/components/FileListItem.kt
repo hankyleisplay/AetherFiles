@@ -101,12 +101,17 @@ fun FileThumbnail(
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(model)
+                    .size(256)
+                    .memoryCacheKey("${item.uri}|${item.lastModifiedMillis}|256")
+                    .diskCacheKey("${item.uri}|${item.lastModifiedMillis}|256")
                     .crossfade(true)
                     .build(),
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (isMediaThumbnailCandidate(item)) {
+            MediaThumbnailImage(item = item, modifier = Modifier.fillMaxSize())
         }
     }
 }
@@ -118,6 +123,7 @@ fun FileListRow(
     isSelected: Boolean,
     isSelectionMode: Boolean,
     showRelativePath: Boolean = false,
+    folderSizeBytes: Long? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpenSystem: () -> Unit,
@@ -151,6 +157,10 @@ fun FileListRow(
         }
         if (item.isDirectory) {
             if (item.childCount != null) append("${item.childCount} 個項目") else append("資料夾")
+            if (folderSizeBytes != null) {
+                append(" · ")
+                append(FormatUtils.formatFileSize(folderSizeBytes))
+            }
         } else {
             append(FormatUtils.formatFileSize(item.sizeBytes))
         }
@@ -272,6 +282,7 @@ fun FileGridCard(
     onDelete: () -> Unit,
     onShare: (() -> Unit)? = null,
     onMoveToVault: (() -> Unit)? = null,
+    folderSizeBytes: Long? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -320,12 +331,17 @@ fun FileGridCard(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(model)
+                            .size(512)
+                            .memoryCacheKey("${item.uri}|${item.lastModifiedMillis}|512")
+                            .diskCacheKey("${item.uri}|${item.lastModifiedMillis}|512")
                             .crossfade(true)
                             .build(),
                         contentDescription = item.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                } else if (isMediaThumbnailCandidate(item)) {
+                    MediaThumbnailImage(item = item, modifier = Modifier.fillMaxSize())
                 }
 
                 if (isSelectionMode) {
@@ -388,7 +404,8 @@ fun FileGridCard(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = if (item.isDirectory) {
-                    item.childCount?.let { "$it 個項目" } ?: "資料夾"
+                    val base = item.childCount?.let { "$it 個項目" } ?: "資料夾"
+                    if (folderSizeBytes != null) "$base · ${FormatUtils.formatFileSize(folderSizeBytes)}" else base
                 } else {
                     FormatUtils.formatFileSize(item.sizeBytes)
                 },

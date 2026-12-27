@@ -2,6 +2,7 @@ package com.aether.files.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,8 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aether.files.R
 import com.aether.files.model.CategoryStorageStat
 import com.aether.files.model.FileCategory
 import com.aether.files.model.StorageRoot
@@ -98,20 +101,13 @@ fun OverviewTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
+                    Image(
+                        painter = painterResource(R.drawable.ic_aetherfiles_logo),
+                        contentDescription = "AetherFiles 圖標",
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(extended.accentGradient),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FolderOpen,
-                            contentDescription = null,
-                            tint = androidx.compose.ui.graphics.Color(0xFF042230),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    )
                     Column {
                         Text(
                             text = "AetherFiles",

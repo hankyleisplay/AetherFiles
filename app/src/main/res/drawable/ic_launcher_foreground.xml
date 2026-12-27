@@ -1,26 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- AetherFiles A 款圖標前景：青色光軌 A 資料夾（adaptive 安全區置中） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Folder back tab -->
     <path
-        android:fillColor="#163056"
-        android:pathData="M24,36c0,-3.31 2.69,-6 6,-6h15c1.75,0 3.41,0.76 4.55,2.08L54,37h24c3.31,0 6,2.69 6,6v29c0,3.31 -2.69,6 -6,6H30c-3.31,0 -6,-2.69 -6,-6V36z" />
-    <!-- Cyan accent rim -->
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="3"
+        android:strokeAlpha="0.85"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M16,86 Q54,100 92,76" />
+    <path
+        android:fillColor="#67E8F9"
+        android:pathData="M92,76 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
+    <path
+        android:fillColor="#0EA5C6"
+        android:pathData="M28,35 h17 l6,7 h25 a7,7 0 0 1 7,7 v24 a7,7 0 0 1 -7,7 h-48 a7,7 0 0 1 -7,-7 v-31 a7,7 0 0 1 7,-7 z" />
     <path
         android:fillColor="#22D3EE"
-        android:pathData="M24,44c0,-2.76 2.24,-5 5,-5h50c2.76,0 5,2.24 5,5v2H24V44z" />
-    <!-- Folder front body -->
+        android:fillAlpha="0.92"
+        android:pathData="M21,50 h62 v23 a7,7 0 0 1 -7,7 h-48 a7,7 0 0 1 -7,-7 z" />
     <path
-        android:fillColor="#1E3A66"
-        android:pathData="M24,46h60v26c0,3.31 -2.69,6 -6,6H30c-3.31,0 -6,-2.69 -6,-6V46z" />
-    <!-- Modern cyan highlight chevron / diamond emblem -->
-    <path
-        android:fillColor="#38BDF8"
-        android:pathData="M54,53l9,9l-9,9l-9,-9z" />
-    <path
-        android:fillColor="#EFF6FF"
-        android:pathData="M54,58l4,4l-4,4l-4,-4z" />
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M44,71 L54,50 L64,71 M48.6,63.5 h10.8" />
 </vector>

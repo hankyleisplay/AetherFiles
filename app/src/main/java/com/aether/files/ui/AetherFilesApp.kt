@@ -50,6 +50,7 @@ import com.aether.files.ui.dialogs.SettingsDialog
 import com.aether.files.ui.dialogs.SystemDeleteConfirmDialog
 import com.aether.files.ui.dialogs.TextEditorDialog
 import com.aether.files.ui.dialogs.UpdateDialog
+import com.aether.files.ui.dialogs.WelcomeTourDialog
 import com.aether.files.ui.dialogs.ZipCompressDialog
 import com.aether.files.ui.screens.BrowseTab
 import com.aether.files.ui.screens.CategoryTab
@@ -245,6 +246,8 @@ fun AetherFilesApp(
                         onToggleRecursiveSearch = viewModel::setSearchRecursive,
                         onSelectSearchCategory = { viewModel.updateSearchFilter(category = it) },
                         onSelectSearchMinSize = { viewModel.updateSearchFilter(minSizeBytes = it) },
+                        onSelectSearchMaxSize = { viewModel.updateSearchFilter(maxSizeBytes = it) },
+                        onSelectSearchExtension = { viewModel.updateSearchFilter(extensionFilter = it) },
                         onSelectSearchModifiedAfter = { viewModel.updateSearchFilter(modifiedAfterMillis = it) },
                         onClearSearchFilters = viewModel::clearSearchFilters,
                         onSortFieldSelected = viewModel::setSortField,
@@ -315,7 +318,10 @@ fun AetherFilesApp(
                     AppTab.TOOLS -> ToolsTab(
                         state = state,
                         onOpenTool = viewModel::openToolScreen,
-                        onOpenSettings = viewModel::openSettingsDialog
+                        onOpenSettings = viewModel::openSettingsDialog,
+                        onOpenShizukuApp = {
+                            viewModel.buildOpenShizukuAppIntent()?.let(onLaunchIntent)
+                        }
                     )
                 }
             }
@@ -424,7 +430,9 @@ fun AetherFilesApp(
                 onExtractAll = { folder, pwd, dir -> viewModel.extractArchiveAll(folder, pwd, dir) },
                 onExtractSingle = { entry, pwd, dir -> viewModel.extractArchiveSingleEntry(entry, pwd, dir) },
                 onOpenSystem = { viewModel.openWithSystemApp(archState.item) },
-                onDismiss = viewModel::dismissArchiveBrowser
+                onDismiss = viewModel::dismissArchiveBrowser,
+                onPreviewEntry = { entry, pwd -> viewModel.previewArchiveEntry(entry, pwd) },
+                onDismissPreview = viewModel::dismissArchivePreview
             )
         }
 
@@ -495,7 +503,10 @@ fun AetherFilesApp(
                 onReplaceAll = viewModel::replaceAllInEditor,
                 onSave = viewModel::saveEditedText,
                 onDismiss = viewModel::dismissTextPreview,
-                onOpenSystem = { viewModel.openWithSystemApp(previewState.item) }
+                onOpenSystem = { viewModel.openWithSystemApp(previewState.item) },
+                onPreviewVersion = viewModel::previewTextVersion,
+                onRestoreVersion = viewModel::restoreTextVersion,
+                onDismissVersionPreview = viewModel::dismissTextVersionPreview
             )
         }
 
@@ -522,6 +533,10 @@ fun AetherFilesApp(
                 onToggleAutoBackupOnSave = viewModel::setAutoBackupOnSave,
                 onRequestShizukuPermission = viewModel::requestShizukuPermission,
                 onOpenShizukuWebsite = { onOpenExternalUrl(PrivilegedShellManager.SHIZUKU_OFFICIAL_URL) },
+                onOpenShizukuApp = {
+                    viewModel.buildOpenShizukuAppIntent()?.let(onLaunchIntent)
+                },
+                onReopenWelcomeTour = viewModel::reopenWelcomeTour,
                 onToggleRootMode = viewModel::toggleRootMode,
                 onCheckUpdatesNow = viewModel::checkForUpdatesManually,
                 onOpenUpdateDialog = {
@@ -535,6 +550,10 @@ fun AetherFilesApp(
                 onRevokeRoot = viewModel::revokeSafRoot,
                 onDismiss = viewModel::dismissSettingsDialog
             )
+        }
+
+        if (state.showWelcomeTour) {
+            WelcomeTourDialog(onDismiss = viewModel::dismissWelcomeTour)
         }
 
         if (state.updateState.showUpdateDialog && state.updateState.availableRelease != null) {

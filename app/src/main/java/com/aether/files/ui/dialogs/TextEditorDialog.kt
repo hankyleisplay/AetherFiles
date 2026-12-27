@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.TextDecrease
@@ -51,7 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.aether.files.data.TextVersionEntry
 import com.aether.files.ui.TextPreviewUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.aether.files.ui.theme.AetherTheme
 import com.aether.files.util.FormatUtils
 
@@ -63,11 +68,15 @@ fun TextEditorDialog(
     onReplaceAll: (find: String, replace: String) -> Int,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
-    onOpenSystem: () -> Unit
+    onOpenSystem: () -> Unit,
+    onPreviewVersion: (TextVersionEntry) -> Unit = {},
+    onRestoreVersion: (TextVersionEntry) -> Unit = {},
+    onDismissVersionPreview: () -> Unit = {}
 ) {
     var showLineNumbers by remember { mutableStateOf(true) }
     var fontSizeSp by remember { mutableFloatStateOf(13f) }
     var showSearchBar by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var replaceNotice by remember { mutableStateOf<String?>(null) }
@@ -115,6 +124,9 @@ fun TextEditorDialog(
                         }
                         IconButton(onClick = { showSearchBar = !showSearchBar }) {
                             Icon(Icons.Rounded.FindReplace, "搜尋與取代", tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { showHistory = !showHistory }) {
+                            Icon(Icons.Rounded.History, contentDescription = "版本紀錄", tint = if (showHistory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = { showLineNumbers = !showLineNumbers }) {
                             Icon(Icons.Rounded.FormatListNumbered, "行號", tint = if (showLineNumbers) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -210,6 +222,43 @@ fun TextEditorDialog(
                     }
                 }
 
+                if (showHistory) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("版本紀錄（每次存檔自動建立，最新在前）", style = MaterialTheme.typography.labelLarge)
+                            if (state.versions.isEmpty()) {
+                                Text(
+                                    "尚無版本點：修改後按儲存，下次就能在這裡還原。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                val fmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.TAIWAN) }
+                                state.versions.take(10).forEach { entry ->
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            "${fmt.format(Date(entry.savedAtMillis))} · ${FormatUtils.formatFileSize(entry.sizeBytes)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { onPreviewVersion(entry) }) { Text("預覽") }
+                                        TextButton(onClick = { onRestoreVersion(entry) }) { Text("還原") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 when {
                     state.isLoading -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -281,6 +330,31 @@ fun TextEditorDialog(
         }
     }
 
+    state.versionPreview?.let { (entry, text) ->
+        AlertDialog(
+            onDismissRequest = onDismissVersionPreview,
+            title = { Text("版本預覽") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val fmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.TAIWAN) }
+                    Text(
+                        "${fmt.format(Date(entry.savedAtMillis))} · ${FormatUtils.formatFileSize(entry.sizeBytes)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        Text(text.take(20000), style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onRestoreVersion(entry) }) { Text("還原此版本") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissVersionPreview) { Text("關閉") }
+            }
+        )
+    }
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -53,6 +54,7 @@ fun ToolsTab(
     state: AetherFilesUiState,
     onOpenTool: (ToolScreen) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenShizukuApp: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extended = AetherTheme.colors
@@ -111,6 +113,16 @@ fun ToolsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.clickable(onClick = onOpenSettings)
                 )
+                if (state.shizukuStatus == ShizukuStatus.NOT_RUNNING) {
+                    Button(onClick = onOpenShizukuApp, modifier = Modifier.fillMaxWidth()) {
+                        Text("開啟 Shizuku 啟動服務")
+                    }
+                    Text(
+                        text = "在 Shizuku 裡啟動服務後回來，這裡會自動重新偵測。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

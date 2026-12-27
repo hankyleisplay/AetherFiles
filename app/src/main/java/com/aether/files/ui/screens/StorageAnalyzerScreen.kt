@@ -90,6 +90,14 @@ fun StorageAnalyzerScreen(
         }
 
         val report = state.report
+        if (report != null && report.skippedTinyDuplicateGroups > 0) {
+            Text(
+                text = "已跳過 ${report.skippedTinyDuplicateGroups} 組超多同大小小檔的重複雜湊（加速掃描，可省空間極小）。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
+        }
         if (report != null) {
             PrimaryTabRow(selectedTabIndex = activeTab) {
                 Tab(activeTab == 0, { activeTab = 0 }, text = { Text("資料夾排行") })

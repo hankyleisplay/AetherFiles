@@ -59,7 +59,8 @@ data class UserPreferences(
     val autoBackupOnSave: Boolean = true,
     val rootModeEnabled: Boolean = false,
     val rootPermissionDenied: Boolean = false,
-    val vaultAutoLockSeconds: Int = 60
+    val vaultAutoLockSeconds: Int = 60,
+    val hasSeenWelcomeTour: Boolean = false
 )
 
 open class UserPreferencesRepository(private val context: Context?) {
@@ -81,6 +82,7 @@ open class UserPreferencesRepository(private val context: Context?) {
         val ROOT_MODE_ENABLED = booleanPreferencesKey("root_mode_enabled")
         val ROOT_PERMISSION_DENIED = booleanPreferencesKey("root_permission_denied")
         val VAULT_AUTO_LOCK_SECONDS = intPreferencesKey("vault_auto_lock_seconds")
+        val HAS_SEEN_WELCOME_TOUR = booleanPreferencesKey("has_seen_welcome_tour")
     }
 
     open val preferencesFlow: Flow<UserPreferences>
@@ -121,7 +123,8 @@ open class UserPreferencesRepository(private val context: Context?) {
                 autoBackupOnSave = prefs[Keys.AUTO_BACKUP_ON_SAVE] ?: true,
                 rootModeEnabled = prefs[Keys.ROOT_MODE_ENABLED] ?: false,
                 rootPermissionDenied = prefs[Keys.ROOT_PERMISSION_DENIED] ?: false,
-                vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SECONDS] ?: 60
+                vaultAutoLockSeconds = prefs[Keys.VAULT_AUTO_LOCK_SECONDS] ?: 60,
+                hasSeenWelcomeTour = prefs[Keys.HAS_SEEN_WELCOME_TOUR] ?: false
             )
         }
 
@@ -247,6 +250,12 @@ open class UserPreferencesRepository(private val context: Context?) {
     open suspend fun setRootPermissionDenied(denied: Boolean) {
         context?.aetherDataStore?.edit { prefs ->
             prefs[Keys.ROOT_PERMISSION_DENIED] = denied
+        }
+    }
+
+    open suspend fun setHasSeenWelcomeTour(seen: Boolean) {
+        context?.aetherDataStore?.edit { prefs ->
+            prefs[Keys.HAS_SEEN_WELCOME_TOUR] = seen
         }
     }
 
