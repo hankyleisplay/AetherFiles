@@ -16,6 +16,24 @@ class PathUtilsTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun decodeFileUriToPath_decodesFileToUriOutput() {
+        // Regression: File.toURI() yields "file:/..." (single slash) with
+        // percent-encoded spaces/CJK; treating it as a literal path made
+        // ExoPlayer report ERROR_CODE_IO_FILE_NOT_FOUND.
+        val file = File("/storage/emulated/0/Download/AetherFiles 測試影片.mp4")
+        assertEquals(file.path, PathUtils.decodeFileUriToPath(file.toURI().toString()))
+        assertEquals(
+            "/storage/emulated/0/Download/a+b.mp3",
+            PathUtils.decodeFileUriToPath("file:///storage/emulated/0/Download/a+b.mp3")
+        )
+        assertEquals("/plain/path.mp4", PathUtils.decodeFileUriToPath("/plain/path.mp4"))
+        assertEquals(
+            "content://media/external/video/media/42",
+            PathUtils.decodeFileUriToPath("content://media/external/video/media/42")
+        )
+    }
+
+    @Test
     fun normalizePath_collapsesSlashesAndResolvesDots() {
         assertEquals("/a/c", PathUtils.normalizePath("/a//b/.././c/"))
         assertEquals("/", PathUtils.normalizePath("///./"))

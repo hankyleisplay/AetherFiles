@@ -165,7 +165,8 @@ fun AetherFilesApp(
                             onSetEnabled = viewModel::setInstalledAppEnabled,
                             onForceStop = viewModel::forceStopApp,
                             onClearCache = viewModel::clearAppCache,
-                            onClearData = viewModel::clearAppData
+                            onClearData = viewModel::clearAppData,
+                            onRequestUsageAccess = { onLaunchIntent(viewModel.buildUsageAccessIntent()) }
                         )
                         ToolScreen.STORAGE_ANALYZER -> StorageAnalyzerScreen(
                             state = state.analyzerState,

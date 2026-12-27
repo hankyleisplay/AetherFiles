@@ -3,6 +3,7 @@ package com.aether.files.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.biometric.BiometricManager
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -317,6 +318,12 @@ class AetherFilesViewModel(
             lastBackgroundedAtMs = 0L
 
             refreshPrivilegedStatuses()
+            if (_uiState.value.activeToolScreen == ToolScreen.INSTALLED_APPS) {
+                loadInstalledApps(_uiState.value.installedAppsState.includeSystem)
+            }
+            if (_uiState.value.activeToolScreen == ToolScreen.VAULT) {
+                refreshVaultMeta()
+            }
 
             val prevState = _uiState.value
             val newHasAllFiles = runCatching { hasAllFilesAccessProvider(getApplication()) }
@@ -1151,7 +1158,9 @@ class AetherFilesViewModel(
     private fun openMediaPlayer(item: FileItem, isVideo: Boolean) {
         viewModelScope.launch {
             val localFile = fileRepository.materializeToLocalFile(item, "media_tmp").getOrNull()
-            val uriStr = localFile?.toURI()?.toString() ?: item.uri
+            // Pass the plain absolute path; File.toURI() yields an encoded
+            // "file:/..." string that was misread as a path downstream.
+            val uriStr = localFile?.absolutePath ?: item.uri
             val pool = when (_uiState.value.activeTab) {
                 AppTab.CATEGORY -> _uiState.value.displayedCategoryItems
                 else -> _uiState.value.displayedItems
@@ -1241,7 +1250,9 @@ class AetherFilesViewModel(
             state.copy(
                 textPreviewState = current.copy(
                     editedText = newText,
-                    isDirty = newText != current.content?.text
+                    isDirty = newText != current.content?.text,
+                    saveMessage = null,
+                    saveFailed = false
                 )
             )
         }
@@ -1258,7 +1269,9 @@ class AetherFilesViewModel(
         val current = _uiState.value.textPreviewState ?: return
         val content = current.content ?: return
         if (current.isSaving) return
-        _uiState.update { it.copy(textPreviewState = current.copy(isSaving = true)) }
+        _uiState.update {
+            it.copy(textPreviewState = current.copy(isSaving = true, saveMessage = null, saveFailed = false))
+        }
         viewModelScope.launch {
             fileRepository.writeTextFile(
                 item = current.item,
@@ -1268,22 +1281,38 @@ class AetherFilesViewModel(
                 autoBackup = _uiState.value.autoBackupOnSave
             ).onSuccess {
                 val lines = if (current.editedText.isEmpty()) 0 else current.editedText.count { it == '\n' } + 1
-                _uiState.update {
-                    it.copy(
-                        textPreviewState = current.copy(
+                val message = if (_uiState.value.autoBackupOnSave) {
+                    "已儲存檔案（已自動建立 .bak 備份）"
+                } else {
+                    "已儲存檔案"
+                }
+                _uiState.update { state ->
+                    val latest = state.textPreviewState ?: current
+                    state.copy(
+                        textPreviewState = latest.copy(
                             content = content.copy(text = current.editedText, lineCount = lines),
-                            isDirty = false,
-                            isSaving = false
+                            isDirty = latest.editedText != current.editedText,
+                            isSaving = false,
+                            saveMessage = message,
+                            saveFailed = false
                         ),
-                        snackbarMessage = if (_uiState.value.autoBackupOnSave) "已儲存檔案（已自動建立 .bak 備份）" else "已儲存檔案"
+                        snackbarMessage = message
                     )
                 }
                 reloadCurrentDirectory()
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        textPreviewState = current.copy(isSaving = false),
-                        snackbarMessage = "存檔失敗：${err.message ?: "無寫入權限"}"
+                // The editor is a full-screen dialog, so the app-level
+                // snackbar is hidden behind it; surface the result in-dialog.
+                val message = "存檔失敗：${err.message ?: "無寫入權限"}"
+                _uiState.update { state ->
+                    val latest = state.textPreviewState ?: current
+                    state.copy(
+                        textPreviewState = latest.copy(
+                            isSaving = false,
+                            saveMessage = message,
+                            saveFailed = true
+                        ),
+                        snackbarMessage = message
                     )
                 }
             }
@@ -1948,13 +1977,26 @@ class AetherFilesViewModel(
     // Installed Apps Manager
     fun loadInstalledApps(includeSystem: Boolean) {
         _uiState.update {
-            it.copy(installedAppsState = it.installedAppsState.copy(includeSystem = includeSystem, isLoading = true, errorMessage = null))
+            it.copy(
+                installedAppsState = it.installedAppsState.copy(
+                    includeSystem = includeSystem,
+                    isLoading = true,
+                    errorMessage = null,
+                    hasUsageAccess = runCatching { installedAppManager.hasUsageStatsAccess() }.getOrDefault(false)
+                )
+            )
         }
         viewModelScope.launch {
             runCatching { installedAppManager.loadInstalledApps(includeSystem) }
                 .onSuccess { list ->
                     _uiState.update {
-                        it.copy(installedAppsState = it.installedAppsState.copy(apps = list, isLoading = false))
+                        it.copy(
+                            installedAppsState = it.installedAppsState.copy(
+                                apps = list,
+                                isLoading = false,
+                                hasUsageAccess = runCatching { installedAppManager.hasUsageStatsAccess() }.getOrDefault(false)
+                            )
+                        )
                     }
                 }
                 .onFailure { err ->
@@ -1981,6 +2023,8 @@ class AetherFilesViewModel(
     fun selectInstalledApp(app: InstalledAppInfo?) {
         _uiState.update { it.copy(installedAppsState = it.installedAppsState.copy(selectedApp = app)) }
     }
+
+    fun buildUsageAccessIntent(): Intent = installedAppManager.buildUsageAccessIntent()
 
     fun extractInstalledAppApk(app: InstalledAppInfo) {
         val destDir = fileRepository.resolveFallbackOutputDir("APK備份")
@@ -2112,27 +2156,63 @@ class AetherFilesViewModel(
     }
 
     // Encrypted Vault
+    private fun biometricAvailability(): Pair<Boolean, String?> {
+        val result = runCatching {
+            BiometricManager.from(getApplication()).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK
+            )
+        }.getOrDefault(BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE)
+        return when (result) {
+            BiometricManager.BIOMETRIC_SUCCESS -> true to null
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
+                false to "此裝置沒有生物辨識硬體，僅能使用 PIN 碼解鎖。"
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                false to "此裝置尚未註冊指紋／臉部，僅能使用 PIN 碼解鎖。"
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
+                false to "生物辨識硬體目前無法使用，請改用 PIN 碼解鎖。"
+            else -> false to "此裝置目前無法使用生物辨識，請改用 PIN 碼解鎖。"
+        }
+    }
+
     fun refreshVaultMeta() {
         val init = runCatching { vaultRepository.isInitialized() }.getOrDefault(false)
-        val bio = if (init) runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false) else false
+        val (bioAvailable, bioReason) = biometricAvailability()
+        val bio = if (init && bioAvailable) {
+            runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false)
+        } else {
+            false
+        }
         val entries = if (_uiState.value.vaultState.isUnlocked) {
             runCatching { vaultRepository.listEntries() }.getOrDefault(emptyList())
         } else emptyList()
         _uiState.update {
-            it.copy(vaultState = it.vaultState.copy(isInitialized = init, biometricEnabled = bio, entries = entries))
+            it.copy(
+                vaultState = it.vaultState.copy(
+                    isInitialized = init,
+                    biometricEnabled = bio,
+                    biometricAvailable = bioAvailable,
+                    biometricUnavailableReason = bioReason,
+                    entries = entries
+                )
+            )
         }
     }
 
     fun setupVaultPin(pin: String, enableBiometric: Boolean) {
+        val (bioAvailable, bioReason) = biometricAvailability()
+        val effectiveBiometric = enableBiometric && bioAvailable
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { vaultRepository.setupPin(pin, enableBiometric) }
+            withContext(Dispatchers.IO) { vaultRepository.setupPin(pin, effectiveBiometric) }
                 .onSuccess {
                     _uiState.update {
                         it.copy(
                             vaultState = VaultUiState(
                                 isInitialized = true,
                                 isUnlocked = true,
-                                biometricEnabled = enableBiometric,
+                                biometricEnabled = effectiveBiometric,
+                                biometricAvailable = bioAvailable,
+                                biometricUnavailableReason = bioReason,
                                 entries = emptyList()
                             ),
                             snackbarMessage = "加密保險箱已建立（請牢記 PIN，遺失無法復原）"
@@ -2162,13 +2242,16 @@ class AetherFilesViewModel(
 
     private fun unlockVaultInternal() {
         val entries = runCatching { vaultRepository.listEntries() }.getOrDefault(emptyList())
-        val bio = runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false)
+        val (bioAvailable, bioReason) = biometricAvailability()
+        val bio = bioAvailable && runCatching { vaultRepository.isBiometricEnabled() }.getOrDefault(false)
         _uiState.update {
             it.copy(
                 vaultState = it.vaultState.copy(
                     isInitialized = true,
                     isUnlocked = true,
                     biometricEnabled = bio,
+                    biometricAvailable = bioAvailable,
+                    biometricUnavailableReason = bioReason,
                     entries = entries,
                     errorMessage = null
                 )
@@ -2186,9 +2269,19 @@ class AetherFilesViewModel(
     }
 
     fun setVaultBiometricEnabled(enabled: Boolean) {
+        val (bioAvailable, bioReason) = biometricAvailability()
+        val effective = enabled && bioAvailable
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { vaultRepository.setBiometricEnabled(enabled) }
-            _uiState.update { it.copy(vaultState = it.vaultState.copy(biometricEnabled = enabled)) }
+            withContext(Dispatchers.IO) { vaultRepository.setBiometricEnabled(effective) }
+            _uiState.update {
+                it.copy(
+                    vaultState = it.vaultState.copy(
+                        biometricEnabled = effective,
+                        biometricAvailable = bioAvailable,
+                        biometricUnavailableReason = bioReason
+                    )
+                )
+            }
         }
     }
 

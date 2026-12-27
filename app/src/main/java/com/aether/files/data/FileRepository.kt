@@ -1119,7 +1119,29 @@ open class FileRepository(
                     }
                 }
                 StorageSource.MEDIA_STORE -> {
-                    throw UnsupportedOperationException("請先切換至「瀏覽」開啟檔案以支援存檔編輯")
+                    // Category items carry a MediaStore content:// URI; write
+                    // through the ContentResolver instead of refusing to save.
+                    val uri = Uri.parse(item.uri)
+                    if (autoBackup) {
+                        runCatching {
+                            val displayPath = item.displayPath.trimStart('/')
+                            val parentPath = displayPath.substringBeforeLast('/', "")
+                            val parentDir = if (parentPath.isBlank()) {
+                                File(Environment.getExternalStorageDirectory(), "Download")
+                            } else {
+                                File(Environment.getExternalStorageDirectory(), parentPath)
+                            }
+                            if (parentDir.isDirectory) {
+                                val bakFile = File(parentDir, "${item.name}.bak")
+                                context.contentResolver.openInputStream(uri)?.use { input ->
+                                    FileOutputStream(bakFile).use { out -> input.copyTo(out) }
+                                }
+                            }
+                        }
+                    }
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(encoded)
+                    } ?: throw IllegalStateException("無法寫入 MediaStore 檔案（可能需要授權或檔案已被移除）")
                 }
             }
             Unit

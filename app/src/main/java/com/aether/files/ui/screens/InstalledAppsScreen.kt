@@ -68,7 +68,8 @@ fun InstalledAppsScreen(
     onSetEnabled: (InstalledAppInfo, Boolean) -> Unit,
     onForceStop: (InstalledAppInfo) -> Unit,
     onClearCache: (InstalledAppInfo) -> Unit,
-    onClearData: (InstalledAppInfo) -> Unit
+    onClearData: (InstalledAppInfo) -> Unit,
+    onRequestUsageAccess: () -> Unit = {}
 ) {
     var confirmClearDataApp by remember { mutableStateOf<InstalledAppInfo?>(null) }
     val extended = AetherTheme.colors
@@ -105,6 +106,24 @@ fun InstalledAppsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AppSortField.entries.forEach { field ->
                     FilterChip(state.sortField == field, { onSortChange(field) }, label = { Text(field.labelZh) })
+                }
+            }
+            if (!state.hasUsageAccess) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = extended.warningSoftBg,
+                    border = BorderStroke(1.dp, extended.warningColor.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "尚未授權「使用情況存取」，其他 App 的資料／快取大小無法讀取，會顯示為未知（不是 0 B）。",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedButton(onClick = onRequestUsageAccess) {
+                            Text("前往系統設定授權")
+                        }
+                    }
                 }
             }
         }
@@ -152,7 +171,7 @@ fun InstalledAppsScreen(
                                         Text(
                                             text = "v${app.versionName} · APK ${FormatUtils.formatFileSize(app.apkSizeBytes)}" +
                                                 (if (app.isSplitApp) " (Split)" else "") +
-                                                " · 資料 ${FormatUtils.formatFileSize(app.dataSizeBytes)}",
+                                                " · 資料 ${formatSizeOrUnknown(app.dataSizeBytes)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -175,7 +194,7 @@ fun InstalledAppsScreen(
                     item {
                         Text("套件：${app.packageName}", style = MaterialTheme.typography.bodySmall)
                         Text("版本：v${app.versionName} (${app.versionCode})", style = MaterialTheme.typography.bodySmall)
-                        Text("大小：APK ${FormatUtils.formatFileSize(app.apkSizeBytes)} / 資料 ${FormatUtils.formatFileSize(app.dataSizeBytes)} / 快取 ${FormatUtils.formatFileSize(app.cacheSizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                        Text("大小：APK ${FormatUtils.formatFileSize(app.apkSizeBytes)} / 資料 ${formatSizeOrUnknown(app.dataSizeBytes)} / 快取 ${formatSizeOrUnknown(app.cacheSizeBytes)}", style = MaterialTheme.typography.bodySmall)
                         Text("安裝日期：${FormatUtils.formatDateTime(app.firstInstallTimeMillis)}", style = MaterialTheme.typography.bodySmall)
                         if (app.isSplitApp) {
                             Text("偵測到分割 APK（含 ${app.splitSourceDirs.size} 個分包），萃取時會打包為 .apks 容器。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -244,3 +263,6 @@ fun InstalledAppsScreen(
         )
     }
 }
+
+private fun formatSizeOrUnknown(bytes: Long?): String =
+    bytes?.let { FormatUtils.formatFileSize(it) } ?: "未知（需授權）"

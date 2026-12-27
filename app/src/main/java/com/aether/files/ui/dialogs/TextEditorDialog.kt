@@ -143,6 +143,28 @@ fun TextEditorDialog(
                     }
                 }
 
+                state.saveMessage?.let { message ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = if (state.saveFailed) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            AetherTheme.colors.cyanSoftBg
+                        }
+                    ) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.saveFailed) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 if (showSearchBar) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

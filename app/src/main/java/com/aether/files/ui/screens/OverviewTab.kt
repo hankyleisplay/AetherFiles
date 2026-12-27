@@ -82,7 +82,9 @@ fun OverviewTab(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        // Extra bottom padding so the last section ("儲存位置") can scroll
+        // fully clear of the bottom navigation bar on edge-to-edge devices.
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Brand Header

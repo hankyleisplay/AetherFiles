@@ -5,6 +5,28 @@ import com.aether.files.model.StorageSource
 import java.io.File
 
 object PathUtils {
+    /**
+     * Converts a `file:` URI string (as produced by [File.toURI], e.g.
+     * `file:/storage/emulated/0/Download/AetherFiles%20%E6%B8%AC%E8%A9%A6.mp4`)
+     * back to a plain filesystem path with percent-encoding decoded.
+     * Non-`file:` input is returned unchanged.
+     */
+    fun decodeFileUriToPath(uriString: String): String {
+        if (!uriString.startsWith("file:")) return uriString
+        val withoutScheme = uriString.removePrefix("file:")
+        val path = when {
+            withoutScheme.startsWith("//") -> {
+                val afterAuthority = withoutScheme.removePrefix("//")
+                val slash = afterAuthority.indexOf('/')
+                if (slash >= 0) afterAuthority.substring(slash) else "/$afterAuthority"
+            }
+            else -> withoutScheme
+        }
+        return runCatching {
+            java.net.URLDecoder.decode(path.replace("+", "%2B"), Charsets.UTF_8.name())
+        }.getOrDefault(path)
+    }
+
     private const val MAX_FILE_NAME_LENGTH = 255
     private val illegalChars = setOf('/', '\\', '\u0000')
 

@@ -31,6 +31,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Usage stats access (special access, user-granted in system settings)
+         so installed-app data/cache sizes can be read instead of showing 0 B -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <!-- Biometric unlock for encrypted local vault -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 

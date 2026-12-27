@@ -80,6 +80,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.aether.files.ui.MediaPlayerUiState
 import com.aether.files.ui.theme.AetherTheme
+import com.aether.files.util.PathUtils
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -105,7 +106,10 @@ fun MediaPlayerDialog(
 
     val exoPlayer = remember(state.localUri) {
         ExoPlayer.Builder(context).build().apply {
-            val uri = if (state.localUri.startsWith("file://") || state.localUri.startsWith("content://")) {
+            // File.toURI() produces "file:/path" (single slash, percent-encoded),
+            // so any file:/content: scheme must be parsed as a URI, not treated
+            // as a literal filesystem path (that caused FILE_NOT_FOUND).
+            val uri = if (state.localUri.startsWith("file:") || state.localUri.startsWith("content:")) {
                 Uri.parse(state.localUri)
             } else {
                 Uri.fromFile(File(state.localUri))
@@ -120,8 +124,12 @@ fun MediaPlayerDialog(
         if (state.isVideo) null else runCatching {
             val retriever = MediaMetadataRetriever()
             try {
-                val path = state.localUri.removePrefix("file:")
-                retriever.setDataSource(path)
+                if (state.localUri.startsWith("content:")) {
+                    retriever.setDataSource(context, Uri.parse(state.localUri))
+                } else {
+                    val path = PathUtils.decodeFileUriToPath(state.localUri)
+                    retriever.setDataSource(path)
+                }
                 val bytes = retriever.embeddedPicture
                 if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() else null
             } finally {

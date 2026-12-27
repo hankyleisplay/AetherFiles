@@ -1,5 +1,6 @@
 package com.aether.files.apps
 
+import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
@@ -38,14 +39,14 @@ data class InstalledAppInfo(
     val sourceDir: String,
     val splitSourceDirs: List<String>,
     val apkSizeBytes: Long,
-    val dataSizeBytes: Long,
-    val cacheSizeBytes: Long,
+    val dataSizeBytes: Long?,
+    val cacheSizeBytes: Long?,
     val firstInstallTimeMillis: Long,
     val lastUpdateTimeMillis: Long,
     val permissions: List<String>,
     val iconBitmap: Bitmap? = null
 ) {
-    val totalSizeBytes: Long get() = apkSizeBytes + dataSizeBytes + cacheSizeBytes
+    val totalSizeBytes: Long get() = apkSizeBytes + (dataSizeBytes ?: 0L) + (cacheSizeBytes ?: 0L)
 }
 
 enum class AppSortField(val labelZh: String) {
@@ -71,6 +72,7 @@ class InstalledAppManager(
         }.getOrDefault(emptyList())
 
         val statsManager = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+        val usageAccess = hasUsageStatsAccess()
 
         packages.mapNotNull { pkg ->
             val appInfo = pkg.applicationInfo ?: return@mapNotNull null
@@ -79,7 +81,7 @@ class InstalledAppManager(
 
             val splitDirs = appInfo.splitSourceDirs?.toList().orEmpty()
             val apkSize = computeApkFilesSize(appInfo.sourceDir, splitDirs)
-            val (dataSize, cacheSize) = queryDataAndCacheSizes(statsManager, appInfo)
+            val (dataSize, cacheSize) = queryDataAndCacheSizes(statsManager, appInfo, usageAccess)
             val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
                 .getOrDefault(pkg.packageName)
             val icon = runCatching { pm.getApplicationIcon(appInfo).toBitmapSafe() }.getOrNull()
@@ -132,6 +134,23 @@ class InstalledAppManager(
                 outFile
             }
         }
+    }
+
+    fun hasUsageStatsAccess(): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = runCatching {
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }.getOrDefault(AppOpsManager.MODE_IGNORED)
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    fun buildUsageAccessIntent(): Intent {
+        return Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     fun buildUninstallIntent(packageName: String): Intent {
@@ -207,9 +226,13 @@ class InstalledAppManager(
 
     private fun queryDataAndCacheSizes(
         statsManager: StorageStatsManager?,
-        appInfo: ApplicationInfo
-    ): Pair<Long, Long> {
-        if (statsManager == null) return 0L to 0L
+        appInfo: ApplicationInfo,
+        usageAccess: Boolean
+    ): Pair<Long?, Long?> {
+        // Without usage-access permission, other apps' stats come back as
+        // misleading zeros; report unknown instead of pretending 0 B.
+        if (statsManager == null) return null to null
+        if (!usageAccess && appInfo.packageName != context.packageName) return null to null
         return runCatching {
             val stats = statsManager.queryStatsForPackage(
                 appInfo.storageUuid ?: StorageManager.UUID_DEFAULT,
@@ -217,7 +240,7 @@ class InstalledAppManager(
                 Process.myUserHandle()
             )
             stats.dataBytes to stats.cacheBytes
-        }.getOrDefault(0L to 0L)
+        }.getOrDefault(null to null)
     }
 
     private fun Drawable.toBitmapSafe(maxSize: Int = 128): Bitmap? {

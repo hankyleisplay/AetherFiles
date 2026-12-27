@@ -62,7 +62,9 @@ data class TextPreviewUiState(
     val isDirty: Boolean = false,
     val isSaving: Boolean = false,
     val isLoading: Boolean = true,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val saveMessage: String? = null,
+    val saveFailed: Boolean = false
 )
 
 data class ZipExtractUiState(
@@ -138,7 +140,8 @@ data class InstalledAppsUiState(
     val searchQuery: String = "",
     val sortField: AppSortField = AppSortField.NAME,
     val selectedApp: InstalledAppInfo? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val hasUsageAccess: Boolean = false
 ) {
     val filteredApps: List<InstalledAppInfo>
         get() {
@@ -168,6 +171,8 @@ data class VaultUiState(
     val isInitialized: Boolean = false,
     val isUnlocked: Boolean = false,
     val biometricEnabled: Boolean = false,
+    val biometricAvailable: Boolean = false,
+    val biometricUnavailableReason: String? = null,
     val entries: List<VaultEntry> = emptyList(),
     val errorMessage: String? = null,
     val isBusy: Boolean = false,
