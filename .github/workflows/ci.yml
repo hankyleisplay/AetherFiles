@@ -328,9 +328,9 @@ jobs:
             exit 1
           fi
 
-          # 3. Zero crashes / NoSuchMethodException in logcat
-          if grep -E "FATAL EXCEPTION|NoSuchMethodException|am_crash.*com\.aether\.files" smoke-artifacts/emulator-logcat.txt; then
-            echo "Error: Detected crash in emulator logcat!" >&2
+          # 3. Zero crashes / NoSuchMethodException in com.aether.files (ignore unrelated system processes)
+          if grep -E "am_crash.*com\.aether\.files|Process: com\.aether\.files|NoSuchMethodException.*aether|^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+${APP_PID}[[:space:]]+.*(FATAL EXCEPTION|NoSuchMethodException)" smoke-artifacts/emulator-logcat.txt; then
+            echo "Error: Detected crash in com.aether.files logcat!" >&2
             exit 1
           fi
 
@@ -367,16 +367,16 @@ jobs:
           adb shell uiautomator dump /sdcard/window_dump_all_files.xml || true
           adb pull /sdcard/window_dump_all_files.xml smoke-artifacts/emulator-all-files-dump.xml || true
 
-          if grep -E "FATAL EXCEPTION|NoSuchMethodException|am_crash.*com\.aether\.files" smoke-artifacts/emulator-logcat.txt; then
-            echo "Error: Detected crash after granting All Files Access!" >&2
-            exit 1
-          fi
-
           APP_PID_AFTER="$(adb shell pidof com.aether.files | tr -d '\r' || true)"
           echo "App PID before/after grant: $APP_PID -> ${APP_PID_AFTER:-<none>}"
           if [ -z "$APP_PID_AFTER" ]; then
             echo "Error: com.aether.files exited after resume!" >&2
             tail -n 120 smoke-artifacts/emulator-logcat.txt >&2
+            exit 1
+          fi
+
+          if grep -E "am_crash.*com\.aether\.files|Process: com\.aether\.files|NoSuchMethodException.*aether|^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+(${APP_PID}|${APP_PID_AFTER})[[:space:]]+.*(FATAL EXCEPTION|NoSuchMethodException)" smoke-artifacts/emulator-logcat.txt; then
+            echo "Error: Detected crash in com.aether.files after granting All Files Access!" >&2
             exit 1
           fi
 
