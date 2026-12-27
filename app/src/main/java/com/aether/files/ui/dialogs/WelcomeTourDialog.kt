@@ -1,13 +1,18 @@
 package com.aether.files.ui.dialogs
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,17 +25,19 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -65,17 +72,44 @@ private val tourPages = listOf(
     )
 )
 
+/**
+ * First-run welcome tour rendered as an in-window overlay (not an AlertDialog
+ * window) so the home screen stays in the same view hierarchy underneath.
+ */
 @Composable
 fun WelcomeTourDialog(onDismiss: () -> Unit) {
     val pagerState = rememberPagerState(pageCount = { tourPages.size })
     val scope = rememberCoroutineScope()
     val isLast = pagerState.currentPage == tourPages.lastIndex
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("歡迎導覽") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    BackHandler(onBack = onDismiss)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { /* consume touches outside the card */ }
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { /* keep card touches from reaching the scrim */ },
+            shape = RoundedCornerShape(28.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("歡迎導覽", style = MaterialTheme.typography.titleLarge)
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth()) { page ->
                     val item = tourPages[page]
                     Column(
@@ -119,16 +153,18 @@ fun WelcomeTourDialog(onDismiss: () -> Unit) {
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!isLast) TextButton(onClick = onDismiss) { Text("略過") }
+                    Button(onClick = {
+                        if (isLast) onDismiss()
+                        else scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                    }) { Text(if (isLast) "開始使用" else "下一步") }
+                }
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                if (isLast) onDismiss()
-                else scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-            }) { Text(if (isLast) "開始使用" else "下一步") }
-        },
-        dismissButton = {
-            if (!isLast) TextButton(onClick = onDismiss) { Text("略過") }
         }
-    )
+    }
 }
