@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aether.files.model.SortConfig
@@ -28,7 +29,9 @@ data class UserPreferences(
     val viewMode: ViewMode = ViewMode.LIST,
     val safRoots: List<StorageRoot> = emptyList(),
     val showHiddenFiles: Boolean = false,
-    val hasCleanedLegacyDemo: Boolean = false
+    val hasCleanedLegacyDemo: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckEpochMs: Long = 0L
 )
 
 open class UserPreferencesRepository(private val context: Context?) {
@@ -42,6 +45,8 @@ open class UserPreferencesRepository(private val context: Context?) {
         val SAF_ROOTS = stringPreferencesKey("saf_roots_json")
         val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
         val HAS_CLEANED_LEGACY_DEMO = booleanPreferencesKey("has_cleaned_legacy_demo")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
     }
 
     open val preferencesFlow: Flow<UserPreferences>
@@ -68,7 +73,9 @@ open class UserPreferencesRepository(private val context: Context?) {
                 viewMode = viewMode,
                 safRoots = safRoots,
                 showHiddenFiles = prefs[Keys.SHOW_HIDDEN_FILES] ?: false,
-                hasCleanedLegacyDemo = prefs[Keys.HAS_CLEANED_LEGACY_DEMO] ?: false
+                hasCleanedLegacyDemo = prefs[Keys.HAS_CLEANED_LEGACY_DEMO] ?: false,
+                autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+                lastUpdateCheckEpochMs = prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] ?: 0L
             )
         }
 
@@ -120,6 +127,18 @@ open class UserPreferencesRepository(private val context: Context?) {
     open suspend fun markLegacyDemoCleaned() {
         context?.aetherDataStore?.edit { prefs ->
             prefs[Keys.HAS_CLEANED_LEGACY_DEMO] = true
+        }
+    }
+
+    open suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context?.aetherDataStore?.edit { prefs ->
+            prefs[Keys.AUTO_CHECK_UPDATES] = enabled
+        }
+    }
+
+    open suspend fun setLastUpdateCheckEpochMs(epochMs: Long) {
+        context?.aetherDataStore?.edit { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_EPOCH_MS] = epochMs
         }
     }
 }

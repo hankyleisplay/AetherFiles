@@ -15,11 +15,13 @@ import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -34,16 +36,23 @@ import com.aether.files.BuildConfig
 import com.aether.files.model.StorageRoot
 import com.aether.files.ui.theme.AetherTheme
 import com.aether.files.ui.theme.ThemeMode
+import com.aether.files.update.UpdateStatusFeedback
+import com.aether.files.update.UpdateUiState
 
 @Composable
 fun SettingsDialog(
     themeMode: ThemeMode,
     hasAllFilesAccess: Boolean,
     showHiddenFiles: Boolean,
+    autoCheckUpdates: Boolean,
+    updateState: UpdateUiState,
     authorizedRoots: List<StorageRoot>,
     onSelectTheme: (ThemeMode) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onToggleShowHiddenFiles: (Boolean) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckUpdatesNow: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onAuthorizeFolder: () -> Unit,
     onRevokeRoot: (StorageRoot) -> Unit,
     onDismiss: () -> Unit
@@ -60,6 +69,102 @@ fun SettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // App Update section
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "應用程式更新",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "目前版本 v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "自動檢查更新",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "預設開啟，最多每 24 小時自動檢查 GitHub Releases 一次，絕不靜默下載",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoCheckUpdates,
+                            onCheckedChange = onToggleAutoCheckUpdates
+                        )
+                    }
+
+                    when (val feedback = updateState.statusFeedback) {
+                        is UpdateStatusFeedback.UpToDate -> {
+                            Text(
+                                text = "目前已是最新版本（v${feedback.currentVersion}）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extended.audio
+                            )
+                        }
+                        is UpdateStatusFeedback.Available -> {
+                            Text(
+                                text = "發現新版本 ${feedback.tagName}，可點選查看並確認更新",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        is UpdateStatusFeedback.Error -> {
+                            Text(
+                                text = feedback.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extended.warningColor
+                            )
+                        }
+                        UpdateStatusFeedback.Idle -> Unit
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onCheckUpdatesNow,
+                            enabled = !updateState.isChecking
+                        ) {
+                            if (updateState.isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text("檢查中…")
+                            } else {
+                                Text("檢查更新")
+                            }
+                        }
+                        if (updateState.availableRelease != null) {
+                            TextButton(onClick = onOpenUpdateDialog) {
+                                Text("查看新版本")
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
                 // All Files Access status row
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -211,7 +316,7 @@ fun SettingsDialog(
 
                 HorizontalDivider()
 
-                // Privacy Guarantee Card
+                // Privacy & Permission Disclosure Card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -231,12 +336,12 @@ fun SettingsDialog(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "隱私承諾",
+                                text = "隱私與權限說明",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "本機優先、無網路權限、無廣告、無追蹤、絕不上傳您的檔案。本專案透過 GitHub 發布（非 Google Play）。",
+                                text = "本機優先、無廣告、無追蹤、絕不上傳您的檔案。INTERNET 與 REQUEST_INSTALL_PACKAGES 權限僅用於檢查與下載安裝 GitHub 官方發布更新。本專案透過 GitHub 發布（非 Google Play）。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

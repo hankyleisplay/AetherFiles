@@ -148,14 +148,15 @@ jobs:
           echo "Checking APK permissions..."
           PERMS="$("$BUILD_TOOLS/aapt2" dump permissions "$APK_OUT")"
           echo "$PERMS"
-          if echo "$PERMS" | grep -qE "android.permission.INTERNET"; then
-            echo "Error: Forbidden INTERNET permission leaked into Release APK!" >&2
-            exit 1
-          fi
-          if ! echo "$PERMS" | grep -q "android.permission.MANAGE_EXTERNAL_STORAGE"; then
-            echo "Error: Expected MANAGE_EXTERNAL_STORAGE permission missing from Release APK!" >&2
-            exit 1
-          fi
+          for REQ_PERM in \
+            "android.permission.MANAGE_EXTERNAL_STORAGE" \
+            "android.permission.INTERNET" \
+            "android.permission.REQUEST_INSTALL_PACKAGES"; do
+            if ! echo "$PERMS" | grep -q "$REQ_PERM"; then
+              echo "Error: Expected permission $REQ_PERM missing from Release APK!" >&2
+              exit 1
+            fi
+          done
 
           echo "Verifying AetherFilesViewModel retains public (Application) constructor..."
           MAPPING="app/build/outputs/mapping/release/mapping.txt"

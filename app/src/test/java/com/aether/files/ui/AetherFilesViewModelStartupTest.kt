@@ -45,7 +45,7 @@ class AetherFilesViewModelStartupTest {
     val tempFolder = TemporaryFolder()
 
     private class FakePreferencesRepository(
-        private val initial: UserPreferences = UserPreferences(),
+        private val initial: UserPreferences = UserPreferences(autoCheckUpdates = false),
         private val failOnRead: Boolean = false
     ) : UserPreferencesRepository(null) {
         var legacyDemoCleanedMarked = false
@@ -55,7 +55,7 @@ class AetherFilesViewModelStartupTest {
             get() = if (failOnRead) {
                 flow { throw IllegalStateException("DataStore corrupted") }
             } else {
-                flowOf(initial)
+                flowOf(initial.copy(autoCheckUpdates = false))
             }
 
         override suspend fun markLegacyDemoCleaned() {

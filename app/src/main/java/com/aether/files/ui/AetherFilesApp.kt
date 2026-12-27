@@ -37,6 +37,7 @@ import com.aether.files.ui.dialogs.PermanentDeleteConfirmDialog
 import com.aether.files.ui.dialogs.RenameDialog
 import com.aether.files.ui.dialogs.SettingsDialog
 import com.aether.files.ui.dialogs.TextPreviewDialog
+import com.aether.files.ui.dialogs.UpdateDialog
 import com.aether.files.ui.dialogs.ZipCompressDialog
 import com.aether.files.ui.dialogs.ZipExtractDialog
 import com.aether.files.ui.screens.BrowseTab
@@ -128,7 +129,9 @@ fun AetherFilesApp(
                         onAuthorizeFolder = { onRequestAuthorizeFolder(null) },
                         onRequestMediaPermission = onRequestMediaPermissions,
                         onOpenTrash = { viewModel.selectTab(AppTab.TRASH) },
-                        onDismissStartupWarning = viewModel::dismissStartupWarning
+                        onDismissStartupWarning = viewModel::dismissStartupWarning,
+                        onOpenUpdateDialog = viewModel::openUpdateDialog,
+                        onDismissUpdateBanner = viewModel::dismissUpdateBanner
                     )
                     AppTab.BROWSE -> BrowseTab(
                         state = state,
@@ -293,6 +296,8 @@ fun AetherFilesApp(
                 themeMode = state.themeMode,
                 hasAllFilesAccess = state.hasAllFilesAccess,
                 showHiddenFiles = state.showHiddenFiles,
+                autoCheckUpdates = state.autoCheckUpdates,
+                updateState = state.updateState,
                 authorizedRoots = state.authorizedRoots,
                 onSelectTheme = viewModel::setThemeMode,
                 onRequestAllFilesAccess = {
@@ -300,12 +305,29 @@ fun AetherFilesApp(
                     onRequestAllFilesAccess()
                 },
                 onToggleShowHiddenFiles = viewModel::setShowHiddenFiles,
+                onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                onCheckUpdatesNow = viewModel::checkForUpdatesManually,
+                onOpenUpdateDialog = {
+                    viewModel.dismissSettingsDialog()
+                    viewModel.openUpdateDialog()
+                },
                 onAuthorizeFolder = {
                     viewModel.dismissSettingsDialog()
                     onRequestAuthorizeFolder(null)
                 },
                 onRevokeRoot = viewModel::revokeSafRoot,
                 onDismiss = viewModel::dismissSettingsDialog
+            )
+        }
+
+        if (state.updateState.showUpdateDialog && state.updateState.availableRelease != null) {
+            UpdateDialog(
+                updateState = state.updateState,
+                onStartDownload = viewModel::startUpdateDownloadAndInstall,
+                onCancelDownload = viewModel::cancelUpdateDownload,
+                onOpenInstallPermissionSettings = viewModel::openInstallPermissionSettings,
+                onRetryInstall = viewModel::installVerifiedApk,
+                onDismiss = viewModel::dismissUpdateDialog
             )
         }
     }

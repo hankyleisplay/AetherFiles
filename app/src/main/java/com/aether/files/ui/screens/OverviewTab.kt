@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -68,6 +69,8 @@ fun OverviewTab(
     onRequestMediaPermission: () -> Unit,
     onOpenTrash: () -> Unit,
     onDismissStartupWarning: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extended = AetherTheme.colors
@@ -120,7 +123,7 @@ fun OverviewTab(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = "本機優先 · 零網路權限 · 開源",
+                                text = "本機優先 · 隱私優先 · 開源",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -188,6 +191,61 @@ fun OverviewTab(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "關閉",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Update available banner (dismissible, never auto-downloads)
+        val availableRelease = state.updateState.availableRelease
+        if (availableRelease != null && !state.updateState.bannerDismissed) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = extended.cyanSoftBg,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "發現新版本 ${availableRelease.tagName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "點擊查看更新內容並確認下載安裝",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(onClick = onOpenUpdateDialog) {
+                            Text("查看更新")
+                        }
+                        IconButton(
+                            onClick = onDismissUpdateBanner,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "關閉更新提示",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -267,7 +325,7 @@ fun OverviewTab(
                         }
 
                         Text(
-                            text = "註：Android 11+ 系統仍限制其他 App 的 Android/data 與 Android/obb；/data/data 需 Root 權限（本版不支援）。本軟體零網路權限、不上傳檔案。",
+                            text = "註：Android 11+ 系統仍限制其他 App 的 Android/data 與 Android/obb；/data/data 需 Root 權限（本版不支援）。檔案瀏覽完全本機執行、絕不上傳您的檔案。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

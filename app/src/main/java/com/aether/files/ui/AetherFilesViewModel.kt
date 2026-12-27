@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.aether.files.BuildConfig
 import com.aether.files.data.FileRepository
 import com.aether.files.data.LegacyDemoCleanup
 import com.aether.files.data.MediaStoreScanner
@@ -29,6 +30,12 @@ import com.aether.files.model.StorageSummary
 import com.aether.files.model.TrashEntry
 import com.aether.files.model.ViewMode
 import com.aether.files.ui.theme.ThemeMode
+import com.aether.files.update.AppUpdater
+import com.aether.files.update.GitHubAppUpdater
+import com.aether.files.update.UpdateCheckResult
+import com.aether.files.update.UpdateDownloadProgress
+import com.aether.files.update.UpdateStatusFeedback
+import com.aether.files.update.UpdateUiState
 import com.aether.files.util.FileClassifier
 import com.aether.files.util.FileSorter
 import com.aether.files.util.ZipEntryInfo
@@ -70,6 +77,8 @@ data class AetherFilesUiState(
     val sortConfig: SortConfig = SortConfig(),
     val viewMode: ViewMode = ViewMode.LIST,
     val showHiddenFiles: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val updateState: UpdateUiState = UpdateUiState(),
     val storageSummary: StorageSummary = StorageSummary.EMPTY,
     val hasAllFilesAccess: Boolean = false,
     val hasMediaPermission: Boolean = false,
@@ -139,7 +148,11 @@ class AetherFilesViewModel(
     },
     private val legacyDemoCleaner: suspend (Application) -> Int = { app ->
         withContext(Dispatchers.IO) { LegacyDemoCleanup.cleanupLegacyWorkspaces(app) }
-    }
+    },
+    private val appUpdater: AppUpdater = GitHubAppUpdater(application),
+    private val currentVersionName: String = BuildConfig.VERSION_NAME,
+    private val currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
+    private val clockEpochMs: () -> Long = { System.currentTimeMillis() }
 ) : AndroidViewModel(application) {
 
     /**
@@ -155,6 +168,10 @@ class AetherFilesViewModel(
         initialStateOverride = null
     )
 
+    companion object {
+        const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    }
+
     private val _uiState = MutableStateFlow(initialStateOverride ?: AetherFilesUiState())
     val uiState: StateFlow<AetherFilesUiState> = _uiState.asStateFlow()
 
@@ -163,6 +180,8 @@ class AetherFilesViewModel(
     private var resumeJob: Job? = null
     private var loadDirectoryJob: Job? = null
     private var refreshCategoriesJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var startupUpdateCheckAttempted = false
 
     init {
         if (initialStateOverride == null) {
@@ -247,6 +266,7 @@ class AetherFilesViewModel(
                     sortConfig = prefs.sortConfig,
                     viewMode = prefs.viewMode,
                     showHiddenFiles = prefs.showHiddenFiles,
+                    autoCheckUpdates = prefs.autoCheckUpdates,
                     hasAllFilesAccess = hasAllFiles,
                     hasMediaPermission = hasMediaPerm,
                     volumeRoots = volumes,
@@ -269,6 +289,7 @@ class AetherFilesViewModel(
                 )
             }
             refreshCategoriesAndStorage()
+            maybeCheckUpdatesOnStartup(prefs.autoCheckUpdates, prefs.lastUpdateCheckEpochMs)
         }
     }
 
@@ -357,6 +378,16 @@ class AetherFilesViewModel(
                         selectRoot(nextActive)
                     }
                     refreshCategoriesAndStorage()
+                }
+            }
+
+            val updateSnapshot = _uiState.value.updateState
+            if (updateSnapshot.awaitingInstallPermission) {
+                _uiState.update {
+                    it.copy(updateState = it.updateState.copy(awaitingInstallPermission = false))
+                }
+                if (appUpdater.canRequestPackageInstalls() && updateSnapshot.verifiedApkPath != null) {
+                    installVerifiedApk()
                 }
             }
         }
@@ -945,6 +976,294 @@ class AetherFilesViewModel(
 
     fun dismissSettingsDialog() {
         _uiState.update { it.copy(settingsDialogOpen = false) }
+    }
+
+    // In-App Auto-Update (GitHub Releases, strictly verified before install)
+    private fun maybeCheckUpdatesOnStartup(autoCheckEnabled: Boolean, lastCheckEpochMs: Long) {
+        if (startupUpdateCheckAttempted || !autoCheckEnabled) return
+        val now = clockEpochMs()
+        if (lastCheckEpochMs > 0L && now - lastCheckEpochMs < UPDATE_CHECK_INTERVAL_MS) return
+        startupUpdateCheckAttempted = true
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateState = it.updateState.copy(isChecking = true)) }
+            val result = runCatching { appUpdater.checkLatestRelease(currentVersionName) }
+                .getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    UpdateCheckResult.Failed(err.message ?: "檢查更新失敗")
+                }
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    runCatching { preferencesRepository.setLastUpdateCheckEpochMs(now) }
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                availableRelease = result.release,
+                                bannerDismissed = false,
+                                statusFeedback = UpdateStatusFeedback.Available(result.release.tagName)
+                            )
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    runCatching { preferencesRepository.setLastUpdateCheckEpochMs(now) }
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                statusFeedback = UpdateStatusFeedback.UpToDate(currentVersionName)
+                            )
+                        )
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    // Startup auto-check failures stay silent so offline browsing is never interrupted
+                    _uiState.update { it.copy(updateState = it.updateState.copy(isChecking = false)) }
+                }
+            }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        _uiState.update { it.copy(autoCheckUpdates = enabled) }
+        viewModelScope.launch {
+            runCatching { preferencesRepository.setAutoCheckUpdates(enabled) }
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        if (_uiState.value.updateState.isChecking) return
+        val now = clockEpochMs()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isChecking = true,
+                        statusFeedback = UpdateStatusFeedback.Idle,
+                        installErrorMessage = null
+                    )
+                )
+            }
+            val result = runCatching { appUpdater.checkLatestRelease(currentVersionName) }
+                .getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    UpdateCheckResult.Failed(err.message ?: "無法連線至 GitHub，請稍後再試")
+                }
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    runCatching { preferencesRepository.setLastUpdateCheckEpochMs(now) }
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                availableRelease = result.release,
+                                showUpdateDialog = true,
+                                bannerDismissed = false,
+                                statusFeedback = UpdateStatusFeedback.Available(result.release.tagName)
+                            )
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    runCatching { preferencesRepository.setLastUpdateCheckEpochMs(now) }
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                availableRelease = null,
+                                showUpdateDialog = false,
+                                bannerDismissed = false,
+                                statusFeedback = UpdateStatusFeedback.UpToDate(currentVersionName)
+                            )
+                        )
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isChecking = false,
+                                statusFeedback = UpdateStatusFeedback.Error(result.message)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_uiState.value.updateState.availableRelease != null) {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        showUpdateDialog = true,
+                        installErrorMessage = null
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val progress = _uiState.value.updateState.downloadProgress
+        if (progress is UpdateDownloadProgress.Downloading || progress is UpdateDownloadProgress.Verifying) {
+            return
+        }
+        _uiState.update {
+            it.copy(
+                updateState = it.updateState.copy(
+                    showUpdateDialog = false,
+                    installErrorMessage = null,
+                    needsInstallPermission = false,
+                    awaitingInstallPermission = false
+                )
+            )
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update {
+            it.copy(updateState = it.updateState.copy(bannerDismissed = true))
+        }
+    }
+
+    fun startUpdateDownloadAndInstall() {
+        val release = _uiState.value.updateState.availableRelease ?: return
+        val progress = _uiState.value.updateState.downloadProgress
+        if (progress is UpdateDownloadProgress.Downloading || progress is UpdateDownloadProgress.Verifying) {
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        downloadProgress = UpdateDownloadProgress.Downloading(null, 0L, release.apkSizeBytes),
+                        verifiedApkPath = null,
+                        needsInstallPermission = false,
+                        awaitingInstallPermission = false,
+                        installErrorMessage = null
+                    )
+                )
+            }
+            try {
+                val finalState = appUpdater.downloadAndVerify(
+                    release = release,
+                    currentVersionCode = currentVersionCode,
+                    onProgress = { p ->
+                        _uiState.update {
+                            it.copy(updateState = it.updateState.copy(downloadProgress = p))
+                        }
+                    }
+                )
+                when (finalState) {
+                    is UpdateDownloadProgress.Verified -> {
+                        _uiState.update {
+                            it.copy(
+                                updateState = it.updateState.copy(
+                                    downloadProgress = finalState,
+                                    verifiedApkPath = finalState.apkPath
+                                )
+                            )
+                        }
+                        installVerifiedApk()
+                    }
+                    is UpdateDownloadProgress.Failed -> {
+                        _uiState.update {
+                            it.copy(
+                                updateState = it.updateState.copy(
+                                    downloadProgress = finalState,
+                                    verifiedApkPath = null,
+                                    installErrorMessage = finalState.message
+                                )
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        updateState = it.updateState.copy(
+                            downloadProgress = null,
+                            installErrorMessage = null
+                        )
+                    )
+                }
+            } finally {
+                updateDownloadJob = null
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _uiState.update {
+            it.copy(
+                updateState = it.updateState.copy(
+                    downloadProgress = null,
+                    installErrorMessage = null
+                )
+            )
+        }
+    }
+
+    fun installVerifiedApk() {
+        val apkPath = _uiState.value.updateState.verifiedApkPath ?: return
+        if (!appUpdater.canRequestPackageInstalls()) {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        needsInstallPermission = true,
+                        installErrorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        val launchRes = appUpdater.launchInstaller(apkPath)
+        if (launchRes.success) {
+            // Dismiss dialog cleanly so cancelling the system installer produces no error or repeated popup
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        showUpdateDialog = false,
+                        downloadProgress = null,
+                        needsInstallPermission = false,
+                        awaitingInstallPermission = false,
+                        installErrorMessage = null
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        needsInstallPermission = false,
+                        installErrorMessage = launchRes.errorMessage
+                    )
+                )
+            }
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        _uiState.update {
+            it.copy(updateState = it.updateState.copy(awaitingInstallPermission = true))
+        }
+        val res = appUpdater.openUnknownSourcesSettings()
+        if (!res.success) {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        awaitingInstallPermission = false,
+                        installErrorMessage = res.errorMessage
+                    )
+                )
+            }
+        }
     }
 
     // Delete (always confirm -> 30-day Recycle Bin)
