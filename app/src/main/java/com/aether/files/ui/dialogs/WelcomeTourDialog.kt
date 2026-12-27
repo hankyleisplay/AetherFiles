@@ -2,8 +2,7 @@ package com.aether.files.ui.dialogs
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,7 +73,9 @@ private val tourPages = listOf(
 
 /**
  * First-run welcome tour rendered as an in-window overlay (not an AlertDialog
- * window) so the home screen stays in the same view hierarchy underneath.
+ * window). The scrim/card consume touches via pointerInput instead of
+ * clickable so they do not create full-screen clickable semantics nodes
+ * that obscure the home screen in the accessibility tree.
  */
 @Composable
 fun WelcomeTourDialog(onDismiss: () -> Unit) {
@@ -88,10 +89,11 @@ fun WelcomeTourDialog(onDismiss: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { /* consume touches outside the card */ }
+            .pointerInput(Unit) {
+                // Consume touches outside the card without a clickable
+                // semantics node covering the whole screen.
+                detectTapGestures { }
+            }
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -99,10 +101,10 @@ fun WelcomeTourDialog(onDismiss: () -> Unit) {
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { /* keep card touches from reaching the scrim */ },
+                .pointerInput(Unit) {
+                    // Keep card touches from reaching the scrim.
+                    detectTapGestures { }
+                },
             shape = RoundedCornerShape(28.dp)
         ) {
             Column(

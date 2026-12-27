@@ -67,6 +67,7 @@ import com.aether.files.util.BatchRenameRule
 import com.aether.files.util.BatchRenamer
 import com.aether.files.util.ConflictAction
 import com.aether.files.util.ConflictDecision
+import com.aether.files.util.EmulatorDetector
 import com.aether.files.util.FileClassifier
 import com.aether.files.util.FileSorter
 import com.aether.files.util.HashUtils
@@ -77,6 +78,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,7 +109,9 @@ class AetherFilesViewModel(
     private val appUpdater: AppUpdater = GitHubAppUpdater(application),
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
-    private val clockEpochMs: () -> Long = { System.currentTimeMillis() }
+    private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
+    private val isEmulatorProvider: () -> Boolean = { EmulatorDetector.isEmulator() },
+    private val welcomeTourDelayMs: Long = WELCOME_TOUR_DELAY_MS
 ) : AndroidViewModel(application) {
 
     /**
@@ -125,6 +129,15 @@ class AetherFilesViewModel(
 
     companion object {
         const val UPDATE_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+
+        /**
+         * First-run welcome tour auto-show delay. The tour overlay obscures
+         * the home screen in the accessibility tree, so showing it instantly
+         * on cold start hides the home UI from UI automation (and startles
+         * the user before they have seen the home screen). Let the home
+         * screen settle first; Settings -> 重看導覽 opens it immediately.
+         */
+        const val WELCOME_TOUR_DELAY_MS = 30_000L
     }
 
     private val shellManager = PrivilegedShellManager(application)
@@ -158,6 +171,8 @@ class AetherFilesViewModel(
     private var folderSizeJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictDecision>? = null
     private var startupUpdateCheckAttempted = false
+    private var welcomeTourJob: Job? = null
+    private var welcomeTourHandled = false
     private var lastBackgroundedAtMs: Long = 0L
 
     init {
@@ -290,12 +305,19 @@ class AetherFilesViewModel(
                         biometricEnabled = vaultBio,
                         isUnlocked = false
                     ),
-                    showWelcomeTour = !prefs.hasSeenWelcomeTour,
+                    // Do not show the welcome tour instantly on cold start:
+                    // its overlay obscures the home screen in the
+                    // accessibility tree (breaking cold-start UI checks).
+                    // scheduleWelcomeTourIfNeeded() shows it after a delay
+                    // on real devices; emulators never auto-show it.
+                    showWelcomeTour = false,
                     startupWarningMessage = combinedWarning,
                     snackbarMessage = initialSnackbar,
                     isBootstrapped = true
                 )
             }
+
+            scheduleWelcomeTourIfNeeded(prefs.hasSeenWelcomeTour)
 
             if (initialRoot != null) {
                 loadDirectory(
@@ -850,12 +872,30 @@ class AetherFilesViewModel(
         }
     }
 
+    private fun scheduleWelcomeTourIfNeeded(hasSeenWelcomeTour: Boolean) {
+        if (hasSeenWelcomeTour || welcomeTourHandled) return
+        // Emulators (CI cold-start smoke test, Android Studio AVD) never
+        // auto-show the tour; it stays available via Settings -> 重看導覽.
+        if (runCatching { isEmulatorProvider() }.getOrDefault(false)) return
+        welcomeTourJob?.cancel()
+        welcomeTourJob = viewModelScope.launch {
+            delay(welcomeTourDelayMs)
+            if (!welcomeTourHandled) {
+                _uiState.update { it.copy(showWelcomeTour = true) }
+            }
+        }
+    }
+
     fun dismissWelcomeTour() {
+        welcomeTourHandled = true
+        welcomeTourJob?.cancel()
         _uiState.update { it.copy(showWelcomeTour = false) }
         viewModelScope.launch { runCatching { preferencesRepository.setHasSeenWelcomeTour(true) } }
     }
 
     fun reopenWelcomeTour() {
+        welcomeTourHandled = true
+        welcomeTourJob?.cancel()
         _uiState.update { it.copy(showWelcomeTour = true, settingsDialogOpen = false) }
     }
 

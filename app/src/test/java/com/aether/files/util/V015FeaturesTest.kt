@@ -2,6 +2,7 @@ package com.aether.files.util
 
 import com.aether.files.data.TextVersionStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -59,5 +60,31 @@ class V015FeaturesTest {
         assertEquals("第二版內容，比較長一點", store.readVersion(key, versions[0]))
         assertEquals("第一版內容", store.readVersion(key, versions[1]))
         assertTrue(versions[0].sizeBytes > 0L)
+    }
+
+    @Test
+    fun emulatorDetectorMatchesCiAvdButNotRealDevice() {
+        // CI AVD: pixel_6, system-images;android-35;google_apis;x86_64
+        assertTrue(
+            EmulatorDetector.isEmulator(
+                fingerprint = "google/sdk_gphone64_x86_64/emu64xa:15/AE3A.240806.005/12228598:user/release-keys",
+                model = "sdk_gphone64_x86_64",
+                manufacturer = "Google",
+                brand = "google",
+                device = "emu64xa",
+                product = "sdk_gphone64_x86_64"
+            )
+        )
+        // Real Samsung tablet
+        assertFalse(
+            EmulatorDetector.isEmulator(
+                fingerprint = "samsung/gta9pwifixx/gta9p:14/UP1A.231005.007/X210XXU2BXE4:user/release-keys",
+                model = "SM-X210",
+                manufacturer = "samsung",
+                brand = "samsung",
+                device = "gta9p",
+                product = "gta9pwifixx"
+            )
+        )
     }
 }
