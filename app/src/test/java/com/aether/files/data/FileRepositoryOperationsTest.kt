@@ -3,6 +3,7 @@ package com.aether.files.data
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.aether.files.model.DirectoryRestrictionType
+import com.aether.files.model.OperationProgress
 import com.aether.files.model.StorageSource
 import com.aether.files.util.ConflictAction
 import com.aether.files.util.ConflictDecision
@@ -53,14 +54,18 @@ class FileRepositoryOperationsTest {
             .first { it.name == "notes.txt" }
 
         // 3. Copy
+        val copyProgress = mutableListOf<OperationProgress>()
         val copiedCount = repo.copyOrMoveItems(
             items = listOf(renamedItem),
             destParentUri = dstFolder.uri,
             destSource = StorageSource.LOCAL_FILE,
             isMove = false,
-            onProgress = {}
+            onProgress = { copyProgress.add(it) }
         ).getOrThrow()
         assertEquals(1, copiedCount)
+        assertTrue(copyProgress.any {
+            it.bytesProcessed == renamedFile.length() && it.totalBytes == renamedFile.length()
+        })
         assertTrue(renamedFile.exists())
         assertTrue(File(dstFolder.uri, "notes.txt").exists())
 

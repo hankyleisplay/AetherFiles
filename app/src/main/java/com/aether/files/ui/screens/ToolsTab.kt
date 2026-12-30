@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -59,6 +60,13 @@ fun ToolsTab(
 ) {
     val extended = AetherTheme.colors
     val tools = listOf(
+        ToolEntry(
+            screen = ToolScreen.TRANSFERS,
+            title = "檔案操作中心",
+            subtitle = "查看複製與移動進度、取消操作或重試未完成項目",
+            icon = Icons.Rounded.Sync,
+            tint = MaterialTheme.colorScheme.primary
+        ),
         ToolEntry(
             screen = ToolScreen.INSTALLED_APPS,
             title = "已安裝 App 管理",

@@ -54,6 +54,7 @@ import com.aether.files.ui.dialogs.WelcomeTourDialog
 import com.aether.files.ui.dialogs.ZipCompressDialog
 import com.aether.files.ui.screens.BrowseTab
 import com.aether.files.ui.screens.CategoryTab
+import com.aether.files.ui.screens.FileTransfersScreen
 import com.aether.files.ui.screens.InstalledAppsScreen
 import com.aether.files.ui.screens.LanServerScreen
 import com.aether.files.ui.screens.OverviewTab
@@ -152,6 +153,13 @@ fun AetherFilesApp(
                 val activeTool = state.activeToolScreen
                 if (activeTool != null) {
                     when (activeTool) {
+                        ToolScreen.TRANSFERS -> FileTransfersScreen(
+                            transfers = state.fileTransfers,
+                            onBack = viewModel::closeToolScreen,
+                            onCancel = viewModel::cancelFileTransfer,
+                            onRetry = viewModel::retryFileTransfer,
+                            onClearHistory = viewModel::clearFileTransferHistory
+                        )
                         ToolScreen.INSTALLED_APPS -> InstalledAppsScreen(
                             state = state.installedAppsState,
                             activePrivilegeMode = state.activePrivilegeMode,

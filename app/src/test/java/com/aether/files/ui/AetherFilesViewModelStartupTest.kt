@@ -15,10 +15,16 @@ import com.aether.files.model.DirectoryRestriction
 import com.aether.files.model.DirectoryRestrictionType
 import com.aether.files.model.FileCategory
 import com.aether.files.model.FileItem
+import com.aether.files.model.OperationProgress
+import com.aether.files.model.OperationType
+import com.aether.files.model.PathSegment
 import com.aether.files.model.StorageRoot
 import com.aether.files.model.StorageSource
 import com.aether.files.model.StorageSummary
 import com.aether.files.model.TrashEntry
+import com.aether.files.util.ConflictDecision
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -75,6 +81,73 @@ class AetherFilesViewModelStartupTest {
             Thread.sleep(25L)
         }
         shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun fileTransfers_queueSeriallyAndRetryOnlyUnfinishedItems() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val calls = mutableListOf<List<String>>()
+        val failFirstBatch = CompletableDeferred<Unit>()
+        val repo = object : FileRepository(app, TrashRepository(tempFolder.newFolder("transfer_trash"))) {
+            override suspend fun copyOrMoveItemsWithConflictPolicy(
+                items: List<FileItem>,
+                destParentUri: String,
+                destSource: StorageSource,
+                isMove: Boolean,
+                onProgress: (OperationProgress) -> Unit,
+                onItemHandled: (FileItem) -> Unit,
+                onConflict: suspend (String) -> ConflictDecision
+            ): Result<Int> {
+                val names = items.map { it.name }
+                calls.add(names)
+                if (names == listOf("block")) awaitCancellation()
+                items.forEach { item ->
+                    if (names.size > 1 && item.name == "retry") {
+                        failFirstBatch.await()
+                        return Result.failure(IllegalStateException("測試寫入失敗"))
+                    }
+                    onItemHandled(item)
+                    onProgress(OperationProgress(OperationType.COPY, item.name, 1, items.size))
+                }
+                return Result.success(items.size)
+            }
+        }
+        val vm = AetherFilesViewModel(
+            application = app,
+            fileRepository = repo,
+            preferencesRepository = FakePreferencesRepository(),
+            statsProvider = StorageStatsProvider(),
+            hasMediaPermissionProvider = { false },
+            hasAllFilesAccessProvider = { false },
+            volumeRootsProvider = { _, _ -> emptyList() }
+        )
+        fun item(name: String) = FileItem(
+            id = name, name = name, uri = "/test/$name", parentUri = "/test",
+            displayPath = "/test/$name", isDirectory = false, sizeBytes = 10,
+            lastModifiedMillis = 0, mimeType = "application/octet-stream",
+            category = FileCategory.OTHER, source = StorageSource.LOCAL_FILE
+        )
+        val destination = PathSegment("目的地", "/target", StorageSource.LOCAL_FILE)
+        vm.enqueueFileTransfer(listOf(item("done"), item("retry")), destination, isMove = false)
+        vm.enqueueFileTransfer(listOf(item("block")), destination, isMove = false)
+        awaitCondition { calls.size == 1 }
+        assertEquals(1, vm.uiState.value.fileTransfers.first().handledItems)
+        assertEquals(FileTransferStatus.QUEUED, vm.uiState.value.fileTransfers.last().status)
+
+        failFirstBatch.complete(Unit)
+        awaitCondition { calls.size == 2 }
+        val (failed, running) = vm.uiState.value.fileTransfers
+        assertEquals(FileTransferStatus.FAILED, failed.status)
+        assertEquals(FileTransferStatus.RUNNING, running.status)
+
+        vm.retryFileTransfer(failed.id)
+        assertEquals(FileTransferStatus.QUEUED, vm.uiState.value.fileTransfers.last().status)
+        vm.cancelFileTransfer(running.id)
+
+        awaitCondition { vm.uiState.value.fileTransfers.last().status == FileTransferStatus.COMPLETED }
+        assertEquals(listOf(listOf("done", "retry"), listOf("block"), listOf("retry")), calls)
+        assertEquals(FileTransferStatus.CANCELLED, vm.uiState.value.fileTransfers.first().status)
+        assertEquals(1, vm.uiState.value.fileTransfers.last().successfulItems)
     }
 
     @Test

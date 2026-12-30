@@ -76,6 +76,7 @@ import com.aether.files.vault.VaultEntry
 import com.aether.files.vault.VaultRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -84,6 +85,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -157,6 +159,8 @@ class AetherFilesViewModel(
     val uiState: StateFlow<AetherFilesUiState> = _uiState.asStateFlow()
 
     private var activeOperationJob: Job? = null
+    private var transferWorker: Job? = null
+    private var nextTransferId = 0L
     private var bootstrapJob: Job? = null
     private var resumeJob: Job? = null
     private var loadDirectoryJob: Job? = null
@@ -496,7 +500,7 @@ class AetherFilesViewModel(
             ToolScreen.TERMINAL -> initTerminalInCurrentFolder()
             ToolScreen.VAULT -> refreshVaultMeta()
             ToolScreen.STORAGE_ANALYZER -> Unit
-            ToolScreen.LAN_SERVER -> Unit
+            ToolScreen.LAN_SERVER, ToolScreen.TRANSFERS -> Unit
         }
     }
 
@@ -821,8 +825,9 @@ class AetherFilesViewModel(
     }
 
     fun transferToSecondaryPane(items: List<FileItem>, isMove: Boolean) {
-        val dest = _uiState.value.secondaryPane.currentSegment ?: return
-        executeCopyOrMoveWithConflictDialog(items, dest.uri, dest.source, isMove)
+        val trail = _uiState.value.secondaryPane.breadcrumbs
+        val dest = trail.lastOrNull() ?: return
+        enqueueFileTransfer(items, dest.copy(label = trail.joinToString(" / ") { it.label }), isMove)
     }
 
     private fun loadSecondaryDirectory(
@@ -1951,52 +1956,105 @@ class AetherFilesViewModel(
     }
 
     fun pasteClipboardHere() {
-        val clipboard = _uiState.value.clipboard ?: return
-        val destSeg = _uiState.value.currentSegment ?: return
+        val state = _uiState.value
+        val clipboard = state.clipboard ?: return
+        val destSeg = state.currentSegment ?: return
         if (destSeg.source == StorageSource.MEDIA_STORE) {
             showMessage("請切換至「瀏覽」中的資料夾後貼上")
             return
         }
-        if (activeOperationJob?.isActive == true) return
-        executeCopyOrMoveWithConflictDialog(clipboard.items, destSeg.uri, destSeg.source, clipboard.isCut, clipboard)
+        enqueueFileTransfer(
+            clipboard.items,
+            destSeg.copy(label = state.breadcrumbs.joinToString(" / ") { it.label }),
+            clipboard.isCut,
+            clipboard
+        )
     }
 
-    private fun executeCopyOrMoveWithConflictDialog(
+    internal fun enqueueFileTransfer(
         items: List<FileItem>,
-        destParentUri: String,
-        destSource: StorageSource,
+        destination: PathSegment,
         isMove: Boolean,
         clipboard: ClipboardState? = null
     ) {
-        var remainingClipboard = clipboard
-        val verb = if (isMove) "移動" else "複製"
-        runCancellableOperation(
-            onSuccessMessage = { count ->
-                val skipped = items.size - count
-                "已成功$verb $count 個項目" + if (skipped > 0) "，已跳過 $skipped 個項目" else ""
-            },
-            action = { onProgress ->
-                fileRepository.copyOrMoveItemsWithConflictPolicy(
-                    items = items,
-                    destParentUri = destParentUri,
-                    destSource = destSource,
-                    isMove = isMove,
-                    onProgress = onProgress,
-                    onItemHandled = { item ->
-                        val previous = remainingClipboard
-                        if (previous != null) {
-                            val remaining = previous.items - item
-                            val updated = previous.copy(items = remaining).takeIf { remaining.isNotEmpty() }
-                            _uiState.update { state ->
-                                if (state.clipboard === previous) state.copy(clipboard = updated) else state
-                            }
-                            remainingClipboard = updated
-                        }
+        if (items.isEmpty()) return
+        val transfer = FileTransfer(nextTransferId++, items.toList(), destination, isMove)
+        _uiState.update { state ->
+            state.copy(
+                fileTransfers = state.fileTransfers + transfer,
+                clipboard = if (state.clipboard === clipboard) null else state.clipboard,
+                snackbarMessage = "已加入檔案操作佇列"
+            )
+        }
+        startNextFileTransfer()
+    }
+
+    fun cancelFileTransfer(id: Long) {
+        val transfer = _uiState.value.fileTransfers.firstOrNull { it.id == id } ?: return
+        when (transfer.status) {
+            FileTransferStatus.QUEUED -> updateFileTransfer(id) { it.copy(status = FileTransferStatus.CANCELLED) }
+            FileTransferStatus.RUNNING -> {
+                updateFileTransfer(id) { it.copy(status = FileTransferStatus.CANCELLING) }
+                transferWorker?.cancel()
+            }
+            else -> Unit
+        }
+    }
+
+    fun retryFileTransfer(id: Long) {
+        val transfer = _uiState.value.fileTransfers.firstOrNull { it.id == id && it.canRetry } ?: return
+        val retry = FileTransfer(
+            id = nextTransferId++,
+            items = transfer.items.drop(transfer.handledItems),
+            destination = transfer.destination,
+            isMove = transfer.isMove
+        )
+        _uiState.update { state ->
+            state.copy(fileTransfers = state.fileTransfers.filterNot { it.id == id } + retry)
+        }
+        startNextFileTransfer()
+    }
+
+    fun clearFileTransferHistory() {
+        _uiState.update { state ->
+            state.copy(fileTransfers = state.fileTransfers.filter {
+                it.status == FileTransferStatus.QUEUED || it.status == FileTransferStatus.RUNNING ||
+                    it.status == FileTransferStatus.CANCELLING
+            })
+        }
+    }
+
+    private fun updateFileTransfer(id: Long, update: (FileTransfer) -> FileTransfer) {
+        _uiState.update { state ->
+            state.copy(fileTransfers = state.fileTransfers.map { if (it.id == id) update(it) else it })
+        }
+    }
+
+    private fun startNextFileTransfer() {
+        if (!viewModelScope.isActive || transferWorker != null || activeOperationJob != null) return
+        val transfer = _uiState.value.fileTransfers.firstOrNull { it.status == FileTransferStatus.QUEUED } ?: return
+        val destination = transfer.destination
+        val id = transfer.id
+        transferWorker = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            updateFileTransfer(id) { it.copy(status = FileTransferStatus.RUNNING) }
+            try {
+                val count = fileRepository.copyOrMoveItemsWithConflictPolicy(
+                    items = transfer.items,
+                    destParentUri = destination.uri,
+                    destSource = destination.source,
+                    isMove = transfer.isMove,
+                    onProgress = { progress -> updateFileTransfer(id) { it.copy(progress = progress) } },
+                    onItemHandled = {
+                        updateFileTransfer(id) { it.copy(handledItems = it.handledItems + 1) }
                     },
                     onConflict = { itemName ->
                         val deferred = CompletableDeferred<ConflictDecision>()
                         conflictDeferred = deferred
-                        _uiState.update { it.copy(conflictPrompt = ConflictPromptState(itemName, fileRepository.canOverwriteOnPaste(items, destSource))) }
+                        _uiState.update {
+                            it.copy(conflictPrompt = ConflictPromptState(
+                                itemName, fileRepository.canOverwriteOnPaste(transfer.items, destination.source)
+                            ))
+                        }
                         try {
                             deferred.await()
                         } finally {
@@ -2005,8 +2063,29 @@ class AetherFilesViewModel(
                         }
                     }
                 ).getOrThrow()
+                updateFileTransfer(id) {
+                    it.copy(status = FileTransferStatus.COMPLETED, successfulItems = count, progress = null)
+                }
+            } catch (_: CancellationException) {
+                updateFileTransfer(id) { it.copy(status = FileTransferStatus.CANCELLED, progress = null) }
+            } catch (error: Exception) {
+                updateFileTransfer(id) {
+                    it.copy(status = FileTransferStatus.FAILED, error = error.message ?: "檔案操作失敗", progress = null)
+                }
+            } finally {
+                transferWorker = null
+                reloadCurrentDirectory()
+                val trail = _uiState.value.secondaryPane.breadcrumbs
+                trail.lastOrNull()?.let {
+                    loadSecondaryDirectory(it.uri, it.source, trail.joinToString("/") { segment -> segment.label }, trail)
+                }
+                if (_uiState.value.fileTransfers.none { it.status == FileTransferStatus.QUEUED }) {
+                    refreshCategoriesAndStorage()
+                }
+                startNextFileTransfer()
             }
-        )
+        }
+        transferWorker?.start()
     }
 
     fun resolveConflict(action: ConflictAction, applyToAll: Boolean) {
@@ -3037,10 +3116,6 @@ class AetherFilesViewModel(
 
     fun cancelCurrentOperation() {
         activeOperationJob?.cancel()
-        activeOperationJob = null
-        _uiState.update { it.copy(operationProgress = null, snackbarMessage = "操作已取消") }
-        reloadCurrentDirectory()
-        refreshTrash()
     }
 
     fun refreshAll() {
@@ -3097,8 +3172,11 @@ class AetherFilesViewModel(
         onSuccessMessage: (Int) -> String,
         action: suspend (onProgress: (OperationProgress) -> Unit) -> Int
     ) {
-        activeOperationJob?.cancel()
-        activeOperationJob = viewModelScope.launch {
+        if (activeOperationJob != null || transferWorker != null) {
+            showMessage("請等待目前的檔案操作完成")
+            return
+        }
+        activeOperationJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val resultCount = action { progress ->
                     _uiState.update { it.copy(operationProgress = progress) }
@@ -3119,8 +3197,10 @@ class AetherFilesViewModel(
                 refreshTrash()
             } finally {
                 activeOperationJob = null
+                startNextFileTransfer()
             }
         }
+        activeOperationJob?.start()
     }
 
     private fun loadDirectory(

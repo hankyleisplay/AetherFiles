@@ -44,6 +44,7 @@ enum class AppTab(val labelZh: String) {
 }
 
 enum class ToolScreen(val titleZh: String) {
+    TRANSFERS("檔案操作中心"),
     INSTALLED_APPS("已安裝 App 管理"),
     STORAGE_ANALYZER("儲存空間分析"),
     LAN_SERVER("區網傳檔"),
@@ -250,6 +251,7 @@ data class AetherFilesUiState(
     val isSelectionMode: Boolean = false,
     val clipboard: ClipboardState? = null,
     val operationProgress: OperationProgress? = null,
+    val fileTransfers: List<FileTransfer> = emptyList(),
     val conflictPrompt: ConflictPromptState? = null,
     val newFolderDialogOpen: Boolean = false,
     val createItemMode: CreateItemMode = CreateItemMode.FOLDER,

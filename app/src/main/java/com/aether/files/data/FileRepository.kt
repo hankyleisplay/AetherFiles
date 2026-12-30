@@ -519,6 +519,23 @@ open class FileRepository(
                 }
 
                 onProgress(OperationProgress(opType, item.name, completed, total))
+                var transferredBytes = 0L
+                var lastProgressAt = System.nanoTime()
+                val onBytesCopied: (Int) -> Unit = { bytes ->
+                    transferredBytes += bytes
+                    val now = System.nanoTime()
+                    if (transferredBytes == bytes.toLong() || now - lastProgressAt >= 100_000_000L) {
+                        lastProgressAt = now
+                        onProgress(OperationProgress(
+                            type = opType,
+                            currentItemName = item.name,
+                            completedItems = completed,
+                            totalItems = total,
+                            bytesProcessed = transferredBytes,
+                            totalBytes = if (item.isDirectory) 0L else item.sizeBytes
+                        ))
+                    }
+                }
                 val conflictName = existingNames.firstOrNull { it.equals(item.name, ignoreCase = true) }
                 val action = if (conflictName == null) null else applyAllAction ?: run {
                     val decision = onConflict(item.name)
@@ -575,8 +592,8 @@ open class FileRepository(
                             val local = item.source == StorageSource.LOCAL_FILE
                             if (!(local && isMove && !overwrite && !pathExists(dest) && File(item.uri).renameTo(dest))) {
                                 writeLocalCopy(dest, overwrite) { staged ->
-                                    if (local) copyLocalRecursively(File(item.uri), staged)
-                                    else copySafOrUriToLocal(item, staged)
+                                    if (local) copyLocalRecursively(File(item.uri), staged, onBytesCopied)
+                                    else copySafOrUriToLocal(item, staged, onBytesCopied)
                                 }
                                 if (isMove) requireSourceDeleted(item)
                             }
@@ -584,7 +601,7 @@ open class FileRepository(
                         destSource == StorageSource.SAF_DOCUMENT -> {
                             val destDoc = toDocumentFile(Uri.parse(destParentUri))
                                 ?: error("無法存取目標授權資料夾")
-                            copyItemToSaf(item, destDoc, targetName)
+                            copyItemToSaf(item, destDoc, targetName, onBytesCopied = onBytesCopied)
                             if (isMove) requireSourceDeleted(item)
                         }
                         else -> error("不支援此目標位置")
@@ -1422,7 +1439,10 @@ open class FileRepository(
         StorageSource.SHIZUKU, StorageSource.ROOT, StorageSource.MEDIA_STORE -> false
     }
 
-    private suspend fun copyLocalRecursively(src: File, dest: File) {
+    private suspend fun copyLocalRecursively(
+        src: File, dest: File,
+        onBytesCopied: ((Int) -> Unit)? = null
+    ) {
         currentCoroutineContext().ensureActive()
         check(!Files.isSymbolicLink(src.toPath())) { "無法複製符號連結：${src.name}" }
         if (src.isDirectory) {
@@ -1431,34 +1451,40 @@ open class FileRepository(
             }
             val children = src.listFiles() ?: error("無法讀取資料夾：${src.name}")
             for (child in children) {
-                copyLocalRecursively(child, File(dest, child.name))
+                copyLocalRecursively(child, File(dest, child.name), onBytesCopied)
             }
         } else {
             dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
             FileInputStream(src).use { input ->
                 FileOutputStream(dest).use { output ->
-                    copyStreamCancellable(input, output)
+                    copyStreamCancellable(input, output, onBytesCopied)
                 }
             }
         }
     }
 
-    private suspend fun copySafOrUriToLocal(item: FileItem, dest: File) {
+    private suspend fun copySafOrUriToLocal(
+        item: FileItem, dest: File,
+        onBytesCopied: ((Int) -> Unit)? = null
+    ) {
         if (item.source == StorageSource.SAF_DOCUMENT && item.isDirectory) {
             val doc = toDocumentFile(Uri.parse(item.uri))
                 ?: throw IllegalStateException("無法存取資料夾：${item.name}")
-            copyDocumentTreeToLocal(doc, dest)
+            copyDocumentTreeToLocal(doc, dest, onBytesCopied)
         } else {
             dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
             openInputStream(item)?.use { input ->
                 FileOutputStream(dest).use { output ->
-                    copyStreamCancellable(input, output)
+                    copyStreamCancellable(input, output, onBytesCopied)
                 }
             } ?: throw IllegalStateException("無法讀取檔案：${item.name}")
         }
     }
 
-    private suspend fun copyDocumentTreeToLocal(doc: DocumentFile, dest: File) {
+    private suspend fun copyDocumentTreeToLocal(
+        doc: DocumentFile, dest: File,
+        onBytesCopied: ((Int) -> Unit)? = null
+    ) {
         currentCoroutineContext().ensureActive()
         if (doc.isDirectory) {
             if (!dest.exists() && !dest.mkdirs()) {
@@ -1468,13 +1494,13 @@ open class FileRepository(
                 check(child.name !in setOf(".", "..") && '/' !in child.name) {
                     "授權資料夾中的項目名稱無效"
                 }
-                copySafOrUriToLocal(child, File(dest, child.name))
+                copySafOrUriToLocal(child, File(dest, child.name), onBytesCopied)
             }
         } else {
             dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
             context.contentResolver.openInputStream(doc.uri)?.use { input ->
                 FileOutputStream(dest).use { output ->
-                    copyStreamCancellable(input, output)
+                    copyStreamCancellable(input, output, onBytesCopied)
                 }
             } ?: throw IllegalStateException("無法讀取 SAF 檔案：${doc.name}")
         }
@@ -1484,7 +1510,8 @@ open class FileRepository(
         item: FileItem,
         destParent: DocumentFile,
         targetName: String,
-        copiedRoot: Uri? = null
+        copiedRoot: Uri? = null,
+        onBytesCopied: ((Int) -> Unit)? = null
     ) {
         currentCoroutineContext().ensureActive()
         if (item.isDirectory) {
@@ -1503,7 +1530,7 @@ open class FileRepository(
                 ?: throw IllegalStateException("無法建立資料夾：$targetName")
             try {
                 for (child in children) {
-                    copyItemToSaf(child, targetDir, child.name, copiedRoot ?: targetDir.uri)
+                    copyItemToSaf(child, targetDir, child.name, copiedRoot ?: targetDir.uri, onBytesCopied)
                 }
             } catch (failure: Throwable) {
                 runCatching { targetDir.delete() }
@@ -1516,7 +1543,7 @@ open class FileRepository(
             try {
                 openInputStream(item)?.use { input ->
                     context.contentResolver.openOutputStream(targetFile.uri)?.use { output ->
-                        copyStreamCancellable(input, output)
+                        copyStreamCancellable(input, output, onBytesCopied)
                     } ?: throw IllegalStateException("無法寫入檔案：$targetName")
                 } ?: throw IllegalStateException("無法讀取來源檔案：${item.name}")
             } catch (t: Throwable) {
@@ -1691,13 +1718,18 @@ open class FileRepository(
         }
     }
 
-    private suspend fun copyStreamCancellable(input: InputStream, output: OutputStream) {
+    private suspend fun copyStreamCancellable(
+        input: InputStream,
+        output: OutputStream,
+        onBytesCopied: ((Int) -> Unit)? = null
+    ) {
         val buffer = ByteArray(bufferSize)
         while (true) {
             currentCoroutineContext().ensureActive()
             val read = input.read(buffer)
             if (read <= 0) break
             output.write(buffer, 0, read)
+            onBytesCopied?.invoke(read)
         }
     }
 }

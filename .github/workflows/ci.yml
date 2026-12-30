@@ -156,6 +156,12 @@ jobs:
             exit 1
           fi
 
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] &&
+             ! grep -Fxq 'Signer #1 certificate SHA-256 digest: b6bf3e538a84ff909007f51fe5e3deed336c8a844eed50fb6a298ea660fb59a3' <<< "$CERT_INFO"; then
+            echo "::error::The APK must use the signing certificate first used by v0.1.6."
+            exit 1
+          fi
+
           echo "Checking APK permissions..."
           PERMS="$("$BUILD_TOOLS/aapt2" dump permissions "$APK_OUT")"
           echo "$PERMS"
