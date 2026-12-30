@@ -1,5 +1,6 @@
 package com.aether.files.data
 
+import com.aether.files.model.StorageSource
 import com.aether.files.model.TRASH_RETENTION_MILLIS
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -13,6 +14,40 @@ import java.io.File
 class TrashRepositoryTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun failedOriginalRemovalKeepsIndexedBackup() = runBlocking {
+        val root = tempFolder.newFolder("trash_failed_delete")
+        val repo = TrashRepository(root)
+        val result = runCatching {
+            repo.stageStreamToTrash(
+                "child.txt", "content://source/child", "content://source", "child.txt",
+                StorageSource.SAF_DOCUMENT, false, 0, "text/plain",
+                writePayload = { it.writeText("backup") },
+                deleteOriginal = { false }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        val entry = TrashRepository(root).listEntries().single()
+        assertEquals("backup", repo.payloadFileFor(entry.id).readText())
+    }
+
+    @Test
+    fun failedIndexWriteLeavesOriginalIntact() = runBlocking {
+        val root = tempFolder.newFolder("trash_failed_index")
+        File(root, "trash_index.json.tmp").mkdir()
+        val original = File(tempFolder.newFolder("original"), "child.txt").apply { writeText("original") }
+        val repo = TrashRepository(root)
+
+        val result = runCatching {
+            repo.stageFileToTrash(original, original.parent.orEmpty(), "child.txt")
+        }
+
+        assertTrue(result.isFailure)
+        assertEquals("original", original.readText())
+        assertTrue(repo.listEntries().isEmpty())
+    }
 
     @Test
     fun stageRestoreAndPurgeExpired_enforces30DayRetention() = runBlocking {

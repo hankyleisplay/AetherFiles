@@ -1957,19 +1957,24 @@ class AetherFilesViewModel(
             showMessage("請切換至「瀏覽」中的資料夾後貼上")
             return
         }
-        _uiState.update { it.copy(clipboard = null) }
-        executeCopyOrMoveWithConflictDialog(clipboard.items, destSeg.uri, destSeg.source, clipboard.isCut)
+        if (activeOperationJob?.isActive == true) return
+        executeCopyOrMoveWithConflictDialog(clipboard.items, destSeg.uri, destSeg.source, clipboard.isCut, clipboard)
     }
 
     private fun executeCopyOrMoveWithConflictDialog(
         items: List<FileItem>,
         destParentUri: String,
         destSource: StorageSource,
-        isMove: Boolean
+        isMove: Boolean,
+        clipboard: ClipboardState? = null
     ) {
+        var remainingClipboard = clipboard
         val verb = if (isMove) "移動" else "複製"
         runCancellableOperation(
-            onSuccessMessage = { count -> "已成功$verb $count 個項目" },
+            onSuccessMessage = { count ->
+                val skipped = items.size - count
+                "已成功$verb $count 個項目" + if (skipped > 0) "，已跳過 $skipped 個項目" else ""
+            },
             action = { onProgress ->
                 fileRepository.copyOrMoveItemsWithConflictPolicy(
                     items = items,
@@ -1977,10 +1982,21 @@ class AetherFilesViewModel(
                     destSource = destSource,
                     isMove = isMove,
                     onProgress = onProgress,
+                    onItemHandled = { item ->
+                        val previous = remainingClipboard
+                        if (previous != null) {
+                            val remaining = previous.items - item
+                            val updated = previous.copy(items = remaining).takeIf { remaining.isNotEmpty() }
+                            _uiState.update { state ->
+                                if (state.clipboard === previous) state.copy(clipboard = updated) else state
+                            }
+                            remainingClipboard = updated
+                        }
+                    },
                     onConflict = { itemName ->
                         val deferred = CompletableDeferred<ConflictDecision>()
                         conflictDeferred = deferred
-                        _uiState.update { it.copy(conflictPrompt = ConflictPromptState(itemName)) }
+                        _uiState.update { it.copy(conflictPrompt = ConflictPromptState(itemName, fileRepository.canOverwriteOnPaste(items, destSource))) }
                         try {
                             deferred.await()
                         } finally {
@@ -2991,13 +3007,14 @@ class AetherFilesViewModel(
         if (entries.isEmpty()) return
         dismissPermanentDeleteConfirm()
         exitSelectionMode()
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                entries.forEach { fileRepository.trashRepository.removeEntry(it.id) }
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已永久刪除 $count 個項目" },
+            action = {
+                withContext(Dispatchers.IO) {
+                    entries.count { fileRepository.trashRepository.removeEntry(it.id) }
+                }
             }
-            refreshTrash()
-            showMessage("已永久刪除 ${entries.size} 個項目")
-        }
+        )
     }
 
     fun requestEmptyTrash() {
@@ -3012,11 +3029,10 @@ class AetherFilesViewModel(
     fun confirmEmptyTrash() {
         dismissEmptyTrashConfirm()
         exitSelectionMode()
-        viewModelScope.launch {
-            val count = withContext(Dispatchers.IO) { fileRepository.trashRepository.emptyTrash() }
-            refreshTrash()
-            showMessage("已清空回收區（共永久刪除 $count 個項目）")
-        }
+        runCancellableOperation(
+            onSuccessMessage = { count -> "已從回收區永久刪除 $count 個項目" },
+            action = { withContext(Dispatchers.IO) { fileRepository.trashRepository.emptyTrash() } }
+        )
     }
 
     fun cancelCurrentOperation() {

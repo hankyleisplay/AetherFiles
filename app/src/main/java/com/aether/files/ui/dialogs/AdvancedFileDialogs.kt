@@ -83,6 +83,7 @@ fun CreateItemDialog(
 @Composable
 fun ConflictResolutionDialog(
     itemName: String,
+    canOverwrite: Boolean,
     onResolve: (ConflictAction, Boolean) -> Unit
 ) {
     var applyAll by remember { mutableStateOf(false) }
@@ -103,7 +104,9 @@ fun ConflictResolutionDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = { onResolve(ConflictAction.SKIP, applyAll) }) { Text("跳過") }
                 OutlinedButton(onClick = { onResolve(ConflictAction.KEEP_BOTH, applyAll) }) { Text("保留兩份") }
-                Button(onClick = { onResolve(ConflictAction.OVERWRITE, applyAll) }) { Text("覆蓋") }
+                if (canOverwrite) {
+                    Button(onClick = { onResolve(ConflictAction.OVERWRITE, applyAll) }) { Text("覆蓋") }
+                }
             }
         }
     )

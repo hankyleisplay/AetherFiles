@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.aether.files.model.DirectoryRestrictionType
 import com.aether.files.model.StorageSource
+import com.aether.files.util.ConflictAction
+import com.aether.files.util.ConflictDecision
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,6 +118,67 @@ class FileRepositoryOperationsTest {
             "Hello AetherFiles v0.1.2",
             File(rootDir, "extracted_out/notes.txt").readText()
         )
+    }
+
+    @Test
+    fun overwriteInSameDirectoryPreservesSource() = runTest {
+        val root = tempFolder.newFolder("source")
+        val file = File(root, "notes.txt").apply { writeText("original") }
+        val repo = FileRepository(ApplicationProvider.getApplicationContext<Application>())
+        val item = repo.listDirectory(root.path, StorageSource.LOCAL_FILE, "").single()
+
+        val result = repo.copyOrMoveItemsWithConflictPolicy(
+            listOf(item), root.path, StorageSource.LOCAL_FILE, true, {}
+        ) { ConflictDecision(ConflictAction.OVERWRITE) }
+
+        assertTrue(result.isFailure)
+        assertEquals("original", file.readText())
+    }
+
+    @Test
+    fun failedOverwriteKeepsOldDestinationAndRemovesTemporaryCopy() = runTest {
+        val source = tempFolder.newFolder("source")
+        val destination = tempFolder.newFolder("destination")
+        val file = File(source, "notes.txt").apply { writeText("incoming") }
+        val old = File(destination, "notes.txt").apply { writeText("previous") }
+        val repo = FileRepository(ApplicationProvider.getApplicationContext<Application>())
+        val item = repo.listDirectory(source.path, StorageSource.LOCAL_FILE, "").single()
+
+        val result = repo.copyOrMoveItemsWithConflictPolicy(
+            listOf(item), destination.path, StorageSource.LOCAL_FILE, false, {}
+        ) {
+            assertTrue(file.delete())
+            ConflictDecision(ConflictAction.OVERWRITE)
+        }
+
+        assertTrue(result.isFailure)
+        assertEquals("previous", old.readText())
+        assertEquals(listOf("notes.txt"), destination.list()?.toList())
+    }
+
+    @Test
+    fun overwriteUsesExistingNameAndSkipDoesNotCountAsSuccess() = runTest {
+        val source = tempFolder.newFolder("source")
+        val destination = tempFolder.newFolder("destination")
+        File(source, "Notes.txt").writeText("incoming")
+        File(source, "skip.txt").writeText("skip me")
+        val old = File(destination, "notes.txt").apply { writeText("previous") }
+        val skipped = File(destination, "skip.txt").apply { writeText("keep me") }
+        val repo = FileRepository(ApplicationProvider.getApplicationContext<Application>())
+        val items = repo.listDirectory(source.path, StorageSource.LOCAL_FILE, "")
+        val handled = mutableListOf<String>()
+
+        val count = repo.copyOrMoveItemsWithConflictPolicy(
+            items, destination.path, StorageSource.LOCAL_FILE,
+            false, {}, { handled.add(it.name) }
+        ) { name ->
+            ConflictDecision(if (name == "skip.txt") ConflictAction.SKIP else ConflictAction.OVERWRITE)
+        }.getOrThrow()
+
+        assertEquals(1, count)
+        assertEquals(setOf("Notes.txt", "skip.txt"), handled.toSet())
+        assertEquals("incoming", old.readText())
+        assertEquals("keep me", skipped.readText())
     }
 
     @Test

@@ -39,6 +39,10 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.Charset
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 
 data class TextPreviewContent(
     val text: String,
@@ -198,7 +202,10 @@ open class FileRepository(
         )
     }
 
-    private fun listSafDirectory(treeOrDocUri: Uri, parentDisplayPath: String): List<FileItem> {
+    private fun listSafDirectory(treeOrDocUri: Uri, parentDisplayPath: String): List<FileItem> =
+        runCatching { readSafDirectory(treeOrDocUri, parentDisplayPath) }.getOrDefault(emptyList())
+
+    private fun readSafDirectory(treeOrDocUri: Uri, parentDisplayPath: String): List<FileItem> {
         val resolver = context.contentResolver
         val docId = when {
             DocumentsContract.isDocumentUri(context, treeOrDocUri) ->
@@ -215,41 +222,39 @@ open class FileRepository(
         )
 
         val result = mutableListOf<FileItem>()
-        runCatching {
-            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
-                val modCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+            val modCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-                while (cursor.moveToNext()) {
-                    val childId = cursor.getString(idCol) ?: continue
-                    val name = cursor.getString(nameCol) ?: continue
-                    val mime = cursor.getString(mimeCol) ?: FileClassifier.mimeTypeFor(name)
-                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol).coerceAtLeast(0L)
-                    val modified = if (cursor.isNull(modCol)) 0L else cursor.getLong(modCol).coerceAtLeast(0L)
-                    val childUri = DocumentsContract.buildDocumentUriUsingTree(treeOrDocUri, childId)
+            while (cursor.moveToNext()) {
+                val childId = cursor.getString(idCol) ?: error("無法讀取授權資料夾中的項目 ID")
+                val name = cursor.getString(nameCol) ?: error("無法讀取授權資料夾中的項目名稱")
+                val mime = cursor.getString(mimeCol) ?: FileClassifier.mimeTypeFor(name)
+                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol).coerceAtLeast(0L)
+                val modified = if (cursor.isNull(modCol)) 0L else cursor.getLong(modCol).coerceAtLeast(0L)
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(treeOrDocUri, childId)
 
-                    result.add(
-                        FileItem(
-                            id = "saf:$childUri",
-                            name = name,
-                            uri = childUri.toString(),
-                            parentUri = treeOrDocUri.toString(),
-                            displayPath = "$parentDisplayPath/$name",
-                            isDirectory = isDir,
-                            sizeBytes = if (isDir) 0L else size,
-                            lastModifiedMillis = modified,
-                            mimeType = mime,
-                            category = FileClassifier.classify(name, mime, isDir),
-                            source = StorageSource.SAF_DOCUMENT
-                        )
+                result.add(
+                    FileItem(
+                        id = "saf:$childUri",
+                        name = name,
+                        uri = childUri.toString(),
+                        parentUri = treeOrDocUri.toString(),
+                        displayPath = "$parentDisplayPath/$name",
+                        isDirectory = isDir,
+                        sizeBytes = if (isDir) 0L else size,
+                        lastModifiedMillis = modified,
+                        mimeType = mime,
+                        category = FileClassifier.classify(name, mime, isDir),
+                        source = StorageSource.SAF_DOCUMENT
                     )
-                }
+                )
             }
-        }
+        } ?: error("無法讀取授權資料夾")
         return result
     }
 
@@ -477,6 +482,7 @@ open class FileRepository(
         destSource: StorageSource,
         isMove: Boolean,
         onProgress: (OperationProgress) -> Unit,
+        onItemHandled: (FileItem) -> Unit = {},
         onConflict: suspend (itemName: String) -> ConflictDecision
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (destSource == StorageSource.MEDIA_STORE) {
@@ -486,146 +492,168 @@ open class FileRepository(
         val opType = if (isMove) OperationType.MOVE else OperationType.COPY
         val total = items.size
         var completed = 0
+        var copiedOrMoved = 0
         var applyAllAction: ConflictAction? = null
 
         runCatching {
-            val existingNames = listDirectory(destParentUri, destSource, "")
-                .map { it.name }
-                .toMutableSet()
+            val destinationItems = if (destSource == StorageSource.SAF_DOCUMENT) {
+                readSafDirectory(Uri.parse(destParentUri), "")
+            } else {
+                val listing = listDirectoryDetailed(destParentUri, destSource, "", includeHidden = true)
+                check(!listing.isUnreadable) { "無法讀取目標資料夾" }
+                listing.items
+            }
+            val existingNames = destinationItems.map { it.name }.toMutableSet()
 
             for (item in items) {
                 currentCoroutineContext().ensureActive()
-                if ((item.source == StorageSource.LOCAL_FILE || item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT) &&
-                    destSource == item.source &&
-                    item.isDirectory &&
-                    PathUtils.isSameOrDescendantPath(item.uri, destParentUri)
-                ) {
-                    throw IllegalStateException("不能將資料夾「${item.name}」複製或移動到自己內部")
+                check(item.name.isNotBlank() && item.name !in setOf(".", "..") && '/' !in item.name) {
+                    "來源項目名稱無效"
                 }
-
-                onProgress(
-                    OperationProgress(
-                        type = opType,
-                        currentItemName = item.name,
-                        completedItems = completed,
-                        totalItems = total
-                    )
-                )
-
-                val hasConflict = existingNames.any { it.equals(item.name, ignoreCase = true) }
-                val targetName = if (hasConflict) {
-                    val chosenAction = applyAllAction ?: run {
-                        val decision = onConflict(item.name)
-                        if (decision.applyToAll) applyAllAction = decision.action
-                        decision.action
+                val sourcePath = storagePath(item.uri, item.source)?.canonicalFile
+                val destParentPath = storagePath(destParentUri, destSource)?.canonicalFile
+                if (sourcePath != null && destParentPath != null && item.isDirectory) {
+                    check(!PathUtils.isSameOrDescendantPath(sourcePath.path, destParentPath.path)) {
+                        "不能將資料夾「${item.name}」複製或移動到自己內部"
                     }
-                    ConflictResolver.resolveTargetName(item.name, existingNames, chosenAction)
-                } else {
-                    item.name
                 }
 
-                if (targetName == null) {
-                    completed++
-                    onProgress(OperationProgress(opType, item.name, completed, total))
-                    continue
+                onProgress(OperationProgress(opType, item.name, completed, total))
+                val conflictName = existingNames.firstOrNull { it.equals(item.name, ignoreCase = true) }
+                val action = if (conflictName == null) null else applyAllAction ?: run {
+                    val decision = onConflict(item.name)
+                    if (decision.applyToAll) applyAllAction = decision.action
+                    decision.action
                 }
 
-                val isOverwrite = hasConflict && targetName.equals(item.name, ignoreCase = true)
-                existingNames.add(targetName)
-
-                when {
-                    item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT ||
-                        destSource == StorageSource.SHIZUKU || destSource == StorageSource.ROOT -> {
-                        val pfs = privilegedFileSystem ?: throw IllegalStateException("特權檔案系統尚未初始化")
-                        val mode = if (item.source == StorageSource.ROOT || destSource == StorageSource.ROOT) {
-                            PrivilegeMode.ROOT
-                        } else {
-                            PrivilegeMode.SHIZUKU
-                        }
-                        val targetPath = if (destParentUri == "/") "/$targetName" else "$destParentUri/$targetName"
-                        if (item.source == destSource) {
-                            if (isOverwrite) {
-                                runCatching { pfs.delete(targetPath, mode) }
-                            }
-                            if (isMove) pfs.moveExact(item.uri, targetPath, mode).getOrThrow()
-                            else pfs.copyExact(item.uri, targetPath, mode).getOrThrow()
-                        } else if (destSource == StorageSource.LOCAL_FILE) {
-                            val dest = File(destParentUri, targetName)
-                            if (isOverwrite && dest.exists()) {
-                                if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
-                            }
-                            pfs.copyOutToLocal(item.uri, dest, item.isDirectory, mode).getOrThrow()
-                            if (isMove) pfs.delete(item.uri, mode).getOrThrow()
-                        } else if (item.source == StorageSource.LOCAL_FILE) {
-                            if (isOverwrite) {
-                                runCatching { pfs.delete(targetPath, mode) }
-                            }
-                            pfs.copyFromLocalTemp(File(item.uri), targetPath, mode).getOrThrow()
-                            if (isMove) deleteSourceItem(item)
-                        } else {
-                            throw UnsupportedOperationException("不支援跨 SAF 與特權目錄直接貼上，請先複製至內部儲存")
+                if (action != ConflictAction.SKIP) {
+                    val overwrite = action == ConflictAction.OVERWRITE
+                    check(!overwrite || (destSource == StorageSource.LOCAL_FILE && sourcePath != null)) {
+                        "此儲存位置無法安全覆蓋，請選擇保留兩份或跳過"
+                    }
+                    val targetName = when (action) {
+                        ConflictAction.OVERWRITE -> checkNotNull(conflictName)
+                        ConflictAction.KEEP_BOTH -> ConflictResolver.generateUniqueName(item.name, existingNames)
+                        else -> item.name
+                    }
+                    val dest = File(destParentUri, targetName)
+                    if (sourcePath != null && destParentPath != null) {
+                        val target = File(destParentPath, targetName).canonicalFile
+                        check(!PathUtils.isSameOrDescendantPath(target.path, sourcePath.path)) {
+                            "不能覆蓋來源項目「${item.name}」或其上層資料夾"
                         }
                     }
-                    item.source == StorageSource.LOCAL_FILE && destSource == StorageSource.LOCAL_FILE -> {
-                        val src = File(item.uri)
-                        val dest = File(destParentUri, targetName)
-                        if (isOverwrite && dest.exists()) {
-                            if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
-                        }
-                        if (isMove && src.renameTo(dest)) {
-                            // Fast atomic move
-                        } else {
-                            try {
-                                copyLocalRecursively(src, dest)
-                                if (isMove) {
-                                    if (src.isDirectory) src.deleteRecursively() else src.delete()
+
+                    when {
+                        item.source == StorageSource.SHIZUKU || item.source == StorageSource.ROOT ||
+                            destSource == StorageSource.SHIZUKU || destSource == StorageSource.ROOT -> {
+                            val pfs = privilegedFileSystem ?: error("特權檔案系統尚未初始化")
+                            val mode = if (item.source == StorageSource.ROOT || destSource == StorageSource.ROOT) {
+                                PrivilegeMode.ROOT
+                            } else {
+                                PrivilegeMode.SHIZUKU
+                            }
+                            when {
+                                item.source == destSource -> {
+                                    if (isMove) pfs.moveExact(item.uri, dest.path, mode).getOrThrow()
+                                    else pfs.copyExact(item.uri, dest.path, mode).getOrThrow()
                                 }
-                            } catch (t: Throwable) {
-                                if (dest.exists()) {
-                                    if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                                destSource == StorageSource.LOCAL_FILE -> {
+                                    writeLocalCopy(dest, overwrite) { staged ->
+                                        pfs.copyOutToLocal(item.uri, staged, item.isDirectory, mode).getOrThrow()
+                                    }
+                                    if (isMove) pfs.delete(item.uri, mode).getOrThrow()
                                 }
-                                throw t
+                                item.source == StorageSource.LOCAL_FILE -> {
+                                    pfs.copyFromLocalTemp(File(item.uri), dest.path, mode).getOrThrow()
+                                    if (isMove) requireSourceDeleted(item)
+                                }
+                                else -> throw UnsupportedOperationException("不支援跨 SAF 與特權目錄直接貼上，請先複製至內部儲存")
                             }
                         }
-                    }
-                    destSource == StorageSource.LOCAL_FILE -> {
-                        val dest = File(destParentUri, targetName)
-                        if (isOverwrite && dest.exists()) {
-                            if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
-                        }
-                        try {
-                            copySafOrUriToLocal(item, dest)
-                            if (isMove) deleteSourceItem(item)
-                        } catch (t: Throwable) {
-                            if (dest.exists()) {
-                                if (dest.isDirectory) dest.deleteRecursively() else dest.delete()
+                        destSource == StorageSource.LOCAL_FILE -> {
+                            val local = item.source == StorageSource.LOCAL_FILE
+                            if (!(local && isMove && !overwrite && !pathExists(dest) && File(item.uri).renameTo(dest))) {
+                                writeLocalCopy(dest, overwrite) { staged ->
+                                    if (local) copyLocalRecursively(File(item.uri), staged)
+                                    else copySafOrUriToLocal(item, staged)
+                                }
+                                if (isMove) requireSourceDeleted(item)
                             }
-                            throw t
                         }
-                    }
-                    destSource == StorageSource.SAF_DOCUMENT -> {
-                        val destDoc = toDocumentFile(Uri.parse(destParentUri))
-                            ?: throw IllegalStateException("無法存取目標授權資料夾")
-                        if (isOverwrite) {
-                            destDoc.findFile(targetName)?.delete()
+                        destSource == StorageSource.SAF_DOCUMENT -> {
+                            val destDoc = toDocumentFile(Uri.parse(destParentUri))
+                                ?: error("無法存取目標授權資料夾")
+                            copyItemToSaf(item, destDoc, targetName)
+                            if (isMove) requireSourceDeleted(item)
                         }
-                        copyItemToSaf(item, destDoc, targetName)
-                        if (isMove) deleteSourceItem(item)
+                        else -> error("不支援此目標位置")
                     }
+                    existingNames.add(targetName)
+                    copiedOrMoved++
                 }
 
                 completed++
-                onProgress(
-                    OperationProgress(
-                        type = opType,
-                        currentItemName = item.name,
-                        completedItems = completed,
-                        totalItems = total
-                    )
-                )
+                onItemHandled(item)
+                onProgress(OperationProgress(opType, item.name, completed, total))
             }
-            completed
+            copiedOrMoved
         }
+    }
+
+    internal fun canOverwriteOnPaste(items: List<FileItem>, destSource: StorageSource): Boolean =
+        destSource == StorageSource.LOCAL_FILE && items.all { storagePath(it.uri, it.source) != null }
+
+    private fun storagePath(uri: String, source: StorageSource): File? = when (source) {
+        StorageSource.LOCAL_FILE, StorageSource.SHIZUKU, StorageSource.ROOT -> File(uri)
+        StorageSource.SAF_DOCUMENT -> StorageVolumeManager.localPathForSafUri(context, Uri.parse(uri))
+        StorageSource.MEDIA_STORE -> null
+    }
+
+    private fun pathExists(file: File): Boolean =
+        Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    private suspend fun writeLocalCopy(dest: File, overwrite: Boolean, copy: suspend (File) -> Unit) {
+        val workDir = Files.createTempDirectory(checkNotNull(dest.parentFile).toPath(), ".aether-copy-").toFile()
+        val staged = File(workDir, "new")
+        val backup = File(workDir, "original")
+        try {
+            copy(staged)
+            currentCoroutineContext().ensureActive()
+            if (overwrite && pathExists(dest)) {
+                if (!staged.isDirectory && !Files.isDirectory(dest.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        Files.move(staged.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                        return
+                    } catch (_: AtomicMoveNotSupportedException) {
+                        // Keep a recoverable backup on providers that cannot replace atomically.
+                    }
+                }
+                Files.move(dest.toPath(), backup.toPath())
+            }
+            try {
+                Files.move(staged.toPath(), dest.toPath())
+            } catch (failure: Exception) {
+                if (pathExists(backup)) {
+                    try {
+                        Files.move(backup.toPath(), dest.toPath())
+                    } catch (restoreFailure: Exception) {
+                        failure.addSuppressed(restoreFailure)
+                        throw IllegalStateException("無法恢復原始目標，備份位於 ${backup.path}", failure)
+                    }
+                }
+                throw failure
+            }
+            backup.deleteTreeWithoutFollowingLinks()
+        } finally {
+            staged.deleteTreeWithoutFollowingLinks()
+            // Leave the backup intact if it could not be restored or removed.
+            workDir.delete()
+        }
+    }
+
+    private fun requireSourceDeleted(item: FileItem) {
+        check(deleteSourceItem(item)) { "已複製「${item.name}」，但無法完整移除來源" }
     }
 
     open suspend fun moveToTrash(
@@ -1378,18 +1406,17 @@ open class FileRepository(
     }
 
     private fun toDocumentFile(uri: Uri): DocumentFile? {
-        return if (DocumentsContract.isDocumentUri(context, uri)) {
-            DocumentFile.fromSingleUri(context, uri)
-                ?: DocumentFile.fromTreeUri(context, uri)
-        } else {
+        return if (DocumentsContract.isTreeUri(uri)) {
             DocumentFile.fromTreeUri(context, uri)
+        } else {
+            DocumentFile.fromSingleUri(context, uri)
         }
     }
 
     private fun deleteSourceItem(item: FileItem): Boolean = when (item.source) {
         StorageSource.LOCAL_FILE -> {
             val f = File(item.uri)
-            if (f.isDirectory) f.deleteRecursively() else f.delete()
+            f.deleteTreeWithoutFollowingLinks()
         }
         StorageSource.SAF_DOCUMENT -> toDocumentFile(Uri.parse(item.uri))?.delete() ?: false
         StorageSource.SHIZUKU, StorageSource.ROOT, StorageSource.MEDIA_STORE -> false
@@ -1397,11 +1424,13 @@ open class FileRepository(
 
     private suspend fun copyLocalRecursively(src: File, dest: File) {
         currentCoroutineContext().ensureActive()
+        check(!Files.isSymbolicLink(src.toPath())) { "無法複製符號連結：${src.name}" }
         if (src.isDirectory) {
             if (!dest.exists() && !dest.mkdirs()) {
                 throw IllegalStateException("無法建立資料夾：${dest.name}")
             }
-            for (child in src.listFiles().orEmpty()) {
+            val children = src.listFiles() ?: error("無法讀取資料夾：${src.name}")
+            for (child in children) {
                 copyLocalRecursively(child, File(dest, child.name))
             }
         } else {
@@ -1435,9 +1464,11 @@ open class FileRepository(
             if (!dest.exists() && !dest.mkdirs()) {
                 throw IllegalStateException("無法建立暫存資料夾：${dest.name}")
             }
-            for (child in doc.listFiles()) {
-                val childName = child.name ?: continue
-                copyDocumentTreeToLocal(child, File(dest, childName))
+            for (child in readSafDirectory(doc.uri, "")) {
+                check(child.name !in setOf(".", "..") && '/' !in child.name) {
+                    "授權資料夾中的項目名稱無效"
+                }
+                copySafOrUriToLocal(child, File(dest, child.name))
             }
         } else {
             dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
@@ -1449,14 +1480,34 @@ open class FileRepository(
         }
     }
 
-    private suspend fun copyItemToSaf(item: FileItem, destParent: DocumentFile, targetName: String) {
+    private suspend fun copyItemToSaf(
+        item: FileItem,
+        destParent: DocumentFile,
+        targetName: String,
+        copiedRoot: Uri? = null
+    ) {
         currentCoroutineContext().ensureActive()
         if (item.isDirectory) {
+            val children = if (item.source == StorageSource.SAF_DOCUMENT) {
+                val uri = Uri.parse(item.uri)
+                check(!sameSafDocument(uri, destParent.uri) &&
+                    (copiedRoot == null || !sameSafDocument(uri, copiedRoot))
+                ) { "不能將資料夾複製或移動到自己內部" }
+                readSafDirectory(uri, item.displayPath)
+            } else {
+                val listing = listDirectoryDetailed(item.uri, item.source, item.displayPath)
+                check(!listing.isUnreadable) { "無法讀取資料夾：${item.name}" }
+                listing.items
+            }
             val targetDir = destParent.createDirectory(targetName)
                 ?: throw IllegalStateException("無法建立資料夾：$targetName")
-            val children = listDirectory(item.uri, item.source, item.displayPath)
-            for (child in children) {
-                copyItemToSaf(child, targetDir, child.name)
+            try {
+                for (child in children) {
+                    copyItemToSaf(child, targetDir, child.name, copiedRoot ?: targetDir.uri)
+                }
+            } catch (failure: Throwable) {
+                runCatching { targetDir.delete() }
+                throw failure
             }
         } else {
             val mime = item.mimeType.ifBlank { FileClassifier.mimeTypeFor(targetName) }
@@ -1474,6 +1525,10 @@ open class FileRepository(
             }
         }
     }
+
+    private fun sameSafDocument(first: Uri, second: Uri): Boolean =
+        first.authority == second.authority &&
+            DocumentsContract.getDocumentId(first) == DocumentsContract.getDocumentId(second)
 
     private suspend fun copyLocalTreeToSaf(src: File, destParent: DocumentFile, targetName: String) {
         currentCoroutineContext().ensureActive()

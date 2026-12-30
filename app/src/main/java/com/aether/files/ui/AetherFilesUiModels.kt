@@ -119,7 +119,8 @@ data class PdfViewerUiState(
 )
 
 data class ConflictPromptState(
-    val itemName: String
+    val itemName: String,
+    val canOverwrite: Boolean
 )
 
 data class SearchFilterState(

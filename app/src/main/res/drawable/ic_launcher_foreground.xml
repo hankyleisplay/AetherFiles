@@ -1,32 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- AetherFiles A 款圖標前景：青色光軌 A 資料夾（adaptive 安全區置中） -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:strokeColor="#22D3EE"
-        android:strokeWidth="3"
-        android:strokeAlpha="0.85"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000"
-        android:pathData="M16,86 Q54,100 92,76" />
-    <path
-        android:fillColor="#67E8F9"
-        android:pathData="M92,76 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
-    <path
-        android:fillColor="#0EA5C6"
-        android:pathData="M28,35 h17 l6,7 h25 a7,7 0 0 1 7,7 v24 a7,7 0 0 1 -7,7 h-48 a7,7 0 0 1 -7,-7 v-31 a7,7 0 0 1 7,-7 z" />
-    <path
-        android:fillColor="#22D3EE"
-        android:fillAlpha="0.92"
-        android:pathData="M21,50 h62 v23 a7,7 0 0 1 -7,7 h-48 a7,7 0 0 1 -7,-7 z" />
-    <path
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4.6"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:fillColor="#00000000"
-        android:pathData="M44,71 L54,50 L64,71 M48.6,63.5 h10.8" />
+        android:fillColor="#67E8D4"
+        android:fillType="evenOdd"
+        android:pathData="M33,34 H44 Q47,34 49,36 L55,42 H75 Q81,42 81,48 V68 Q81,75 74,75 H34 Q27,75 27,68 V40 Q27,34 33,34 Z M40,53 Q38,53 38,55 Q38,57 40,57 H67 Q69,57 69,55 Q69,53 67,53 Z M40,62 Q38,62 38,64 Q38,66 40,66 H58 Q60,66 60,64 Q60,62 58,62 Z" />
 </vector>

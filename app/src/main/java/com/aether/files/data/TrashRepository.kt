@@ -17,6 +17,7 @@ open class TrashRepository(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val indexFile: File = File(trashRootDir, "trash_index.json")
+    private val pendingDeletes = mutableSetOf<String>()
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -25,24 +26,23 @@ open class TrashRepository(
     @Synchronized
     open fun listEntries(): List<TrashEntry> {
         ensureRootDir()
+        return runCatching { readEntries().filterNot { it.id in pendingDeletes } }.getOrDefault(emptyList())
+    }
+
+    private fun readEntries(): List<TrashEntry> {
         if (!indexFile.exists()) return emptyList()
-        return runCatching {
-            json.decodeFromString<List<TrashEntry>>(indexFile.readText(Charsets.UTF_8))
-                .sortedByDescending { it.trashedAtMillis }
-        }.getOrElse { emptyList() }
+        return json.decodeFromString<List<TrashEntry>>(indexFile.readText(Charsets.UTF_8))
+            .sortedByDescending { it.trashedAtMillis }
     }
 
     @Synchronized
     open fun purgeExpired(nowMillis: Long = clock()): Int {
-        val current = listEntries()
-        val (expired, retained) = current.partition { it.isExpired(nowMillis) }
-        if (expired.isEmpty()) return 0
-
-        for (entry in expired) {
-            entryDir(entry.id).deleteRecursively()
+        val current = readEntries()
+        val removed = current.filter {
+            it.id !in pendingDeletes && it.isExpired(nowMillis) && entryDir(it.id).deleteTreeWithoutFollowingLinks()
         }
-        saveEntries(retained)
-        return expired.size
+        if (removed.isNotEmpty()) saveEntries(current - removed.toSet())
+        return removed.size
     }
 
     suspend fun stageFileToTrash(
@@ -56,43 +56,18 @@ open class TrashRepository(
         if (!sourceFile.exists()) {
             throw IllegalStateException("找不到要刪除的項目：${sourceFile.name}")
         }
-        ensureRootDir()
-        val id = UUID.randomUUID().toString()
-        val now = clock()
-        val targetPayload = payloadFileFor(id)
-        val isDirectory = sourceFile.isDirectory
-        val totalSize = computeSize(sourceFile)
-
-        try {
-            copyRecursivelyCancellable(sourceFile, targetPayload, onBytesCopied)
-            val deleted = if (isDirectory) {
-                sourceFile.deleteRecursively()
-            } else {
-                sourceFile.delete()
-            }
-            if (!deleted && sourceFile.exists()) {
-                throw IllegalStateException("無法移除原始項目：${sourceFile.name}")
-            }
-        } catch (t: Throwable) {
-            entryDir(id).deleteRecursively()
-            throw t
-        }
-
-        val entry = TrashEntry(
-            id = id,
+        return stageStreamToTrash(
             originalName = sourceFile.name,
             originalUri = sourceFile.absolutePath,
             originalParentUri = originalParentUri,
             originalDisplayPath = originalDisplayPath,
-            sourceName = source.name,
-            isDirectory = isDirectory,
-            sizeBytes = totalSize,
+            source = source,
+            isDirectory = sourceFile.isDirectory,
+            sizeBytes = 0,
             mimeType = mimeType,
-            trashedAtMillis = now,
-            expiresAtMillis = now + TRASH_RETENTION_MILLIS
+            writePayload = { copyRecursivelyCancellable(sourceFile, it, onBytesCopied) },
+            deleteOriginal = { sourceFile.deleteTreeWithoutFollowingLinks() }
         )
-        addEntry(entry)
-        return entry
     }
 
     suspend fun stageStreamToTrash(
@@ -113,13 +88,12 @@ open class TrashRepository(
         val targetPayload = payloadFileFor(id)
         targetPayload.parentFile?.mkdirs()
 
+        var indexed = false
         try {
             writePayload(targetPayload)
             val actualSize = if (sizeBytes > 0L) sizeBytes else computeSize(targetPayload)
-            val removed = deleteOriginal()
-            if (!removed) {
-                throw IllegalStateException("無法移除原始項目：$originalName")
-            }
+            currentCoroutineContext().ensureActive()
+            check(targetPayload.exists()) { "找不到回收區備份：$originalName" }
             val entry = TrashEntry(
                 id = id,
                 originalName = originalName,
@@ -133,11 +107,17 @@ open class TrashRepository(
                 trashedAtMillis = now,
                 expiresAtMillis = now + TRASH_RETENTION_MILLIS
             )
-            addEntry(entry)
+            registerPendingDelete(entry)
+            indexed = true
+            check(deleteOriginal()) {
+                "無法完整移除「$originalName」，備份已保留在回收區"
+            }
             return entry
         } catch (t: Throwable) {
-            entryDir(id).deleteRecursively()
+            if (!indexed) entryDir(id).deleteRecursively()
             throw t
+        } finally {
+            synchronized(this) { pendingDeletes.remove(id) }
         }
     }
 
@@ -145,10 +125,11 @@ open class TrashRepository(
 
     @Synchronized
     fun removeEntry(entryId: String): Boolean {
-        val current = listEntries()
+        check(entryId !in pendingDeletes) { "此項目正在移至回收區" }
+        val current = readEntries()
         val updated = current.filterNot { it.id == entryId }
         val existed = updated.size != current.size
-        entryDir(entryId).deleteRecursively()
+        check(entryDir(entryId).deleteTreeWithoutFollowingLinks()) { "無法完整刪除回收區項目" }
         if (existed) {
             saveEntries(updated)
         }
@@ -157,34 +138,29 @@ open class TrashRepository(
 
     @Synchronized
     fun emptyTrash(): Int {
-        val current = listEntries()
-        for (entry in current) {
-            entryDir(entry.id).deleteRecursively()
-        }
-        // Clean any orphaned folders inside trash root
-        trashRootDir.listFiles().orEmpty()
-            .filter { it.isDirectory }
-            .forEach { it.deleteRecursively() }
-        saveEntries(emptyList())
-        return current.size
+        val current = readEntries()
+        val removable = current.filterNot { it.id in pendingDeletes }
+        val removed = removable.filter { entryDir(it.id).deleteTreeWithoutFollowingLinks() }
+        if (removed.isNotEmpty()) saveEntries(current - removed.toSet())
+        check(removed.size == removable.size) { "已刪除 ${removed.size} 個項目，部分回收區項目無法完整移除" }
+        return removed.size
     }
 
     @Synchronized
-    private fun addEntry(entry: TrashEntry) {
-        val current = listEntries().toMutableList()
-        current.add(0, entry)
-        saveEntries(current)
+    private fun registerPendingDelete(entry: TrashEntry) {
+        saveEntries(listOf(entry) + readEntries())
+        pendingDeletes.add(entry.id)
     }
 
     @Synchronized
     private fun saveEntries(entries: List<TrashEntry>) {
         ensureRootDir()
         val tmp = File(trashRootDir, "trash_index.json.tmp")
-        tmp.writeText(json.encodeToString(entries), Charsets.UTF_8)
-        if (!tmp.renameTo(indexFile)) {
-            indexFile.writeText(json.encodeToString(entries), Charsets.UTF_8)
-            tmp.delete()
+        FileOutputStream(tmp).use { output ->
+            output.write(json.encodeToString(entries).toByteArray(Charsets.UTF_8))
+            output.fd.sync()
         }
+        check(tmp.renameTo(indexFile)) { "無法儲存回收區索引" }
     }
 
     private fun entryDir(entryId: String): File = File(trashRootDir, entryId)
@@ -201,11 +177,13 @@ open class TrashRepository(
         onBytesCopied: (Long) -> Unit
     ) {
         currentCoroutineContext().ensureActive()
+        check(!java.nio.file.Files.isSymbolicLink(source.toPath())) { "無法備份符號連結：${source.name}" }
         if (source.isDirectory) {
             if (!target.exists() && !target.mkdirs()) {
                 throw IllegalStateException("無法建立回收區暫存資料夾：${source.name}")
             }
-            for (child in source.listFiles().orEmpty()) {
+            val children = source.listFiles() ?: error("無法讀取資料夾：${source.name}")
+            for (child in children) {
                 copyRecursivelyCancellable(child, File(target, child.name), onBytesCopied)
             }
         } else {

@@ -2,7 +2,7 @@
 
 # AetherFiles
 
-> **Aether 系列的 Android 檔案管理器 · v0.1.5**
+> **Aether 系列的 Android 檔案管理器 · v0.1.6**
 > **本機優先 · 隱私優先 · 開源 · 繁體中文介面**
 
 [![Release](https://img.shields.io/github/v/release/hankyleisplay/AetherFiles?color=22d3ee&label=Release)](https://github.com/hankyleisplay/AetherFiles/releases/latest)
@@ -85,7 +85,7 @@ AetherFiles 延續 Aether 系列的一貫原則：**本機優先、無廣告、�
 
 前往 **[GitHub Releases 最新版本頁面](https://github.com/hankyleisplay/AetherFiles/releases/latest)** 下載：
 
-- `AetherFiles-v0.1.5-release.apk`（支援 Android 10 / API 29 以上）
+- `AetherFiles-v0.1.6-release.apk`（支援 Android 10 / API 29 以上）
 - `SHA256SUMS.txt`（完整性校驗碼）
 
 安裝前可於終端機驗證校驗碼：

@@ -358,6 +358,7 @@ fun AetherFilesApp(
         state.conflictPrompt?.let { prompt ->
             ConflictResolutionDialog(
                 itemName = prompt.itemName,
+                canOverwrite = prompt.canOverwrite,
                 onResolve = viewModel::resolveConflict
             )
         }

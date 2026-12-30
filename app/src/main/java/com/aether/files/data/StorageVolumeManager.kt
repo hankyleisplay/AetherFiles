@@ -137,6 +137,26 @@ object StorageVolumeManager {
         return roots
     }
 
+    internal fun localPathForSafUri(context: Context, uri: Uri): File? {
+        if (uri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
+        val id = if (DocumentsContract.isDocumentUri(context, uri)) {
+            DocumentsContract.getDocumentId(uri)
+        } else {
+            DocumentsContract.getTreeDocumentId(uri)
+        }
+        val separator = id.indexOf(':')
+        if (separator < 0) return null
+        val volumeId = id.substring(0, separator)
+        val root = if (volumeId == "primary") {
+            Environment.getExternalStorageDirectory()
+        } else {
+            discoverStorageRoots(context, hasAllFilesAccess = true)
+                .firstOrNull { it.isRemovable && File(it.uri).name.equals(volumeId, ignoreCase = true) }
+                ?.let { File(it.uri) } ?: return null
+        }
+        return File(root, id.substring(separator + 1))
+    }
+
     fun buildSafInitialUriForPath(path: String): Uri? {
         val normalized = PathUtils.normalizePath(path)
         val primaryRoot = runCatching {
